@@ -311,14 +311,8 @@ dlg.ReportLine(line);
                 if (_fxOriginalRomBytes == null || _fxVariant == null)
                     return false;
 
-                var fmtDecoded = new Xplorer();
-                var rebuiltDecoded = fmtDecoded.Build(_doc);
-
-                int decodedLen = rebuiltDecoded.Length;
-                while (decodedLen > 0 && rebuiltDecoded[decodedLen - 1] == 0xFF)
-                    decodedLen--;
-
-                byte[] decodedPayload = rebuiltDecoded.Take(decodedLen).ToArray();
+                // Records only: trailing FF bytes can be real data (a last value of FFFF).
+                byte[] decodedPayload = new Xplorer().BuildDecodedPayload(_doc);
 
                 if (_fxDecodedTailBytes is { Length: > 0 })
                 {
@@ -1100,14 +1094,9 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                     throw new InvalidOperationException("FX variant info is missing (decoded_variant.txt). Re-open the ROM.");
 
                 // Rebuild the decoded (decompressed) cheat block.
-                var fmtDecoded = new Xplorer();
-                var rebuiltDecoded = fmtDecoded.Build(_doc);
-
-                // Trim trailing 0xFF padding from the decoded stream (the encoder expects the logical payload).
-                int decodedLen = rebuiltDecoded.Length;
-                while (decodedLen > 0 && rebuiltDecoded[decodedLen - 1] == 0xFF)
-                    decodedLen--;
-                byte[] decodedPayload = rebuiltDecoded.Take(decodedLen).ToArray();
+                // Records only, no padding: trailing FF bytes can be real data (a last value of
+                // FFFF), so they must not be trimmed.
+                byte[] decodedPayload = new Xplorer().BuildDecodedPayload(_doc);
 
                 // Append preserved tail bytes from the original decoded block (if any).
                 if (_fxDecodedTailBytes is { Length: > 0 })
