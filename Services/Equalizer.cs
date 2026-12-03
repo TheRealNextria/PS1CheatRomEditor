@@ -15,6 +15,7 @@ public sealed class Equalizer : IRomFormat
 
     private static readonly ConditionalWeakTable<CheatEntry, byte[]> s_rawCheatRecords = new();
     private static readonly ConditionalWeakTable<GameEntry, byte[]> s_rawGameTitles = new();
+    private static readonly ConditionalWeakTable<RomDocument, byte[]> s_rawPostDatabaseGap = new();
     private static readonly ConditionalWeakTable<RomDocument, byte[]> s_rawTrailingTail = new();
 
     private static readonly Dictionary<byte, string> s_tokenToWord = new()
@@ -166,10 +167,74 @@ public sealed class Equalizer : IRomFormat
 
         doc.CheatBlockEndOffset = visibleEnd;
 
+        // Preserve any raw bytes between the last successfully parsed cheat record and
+        // the start of the detected FF padding. Some Equalizer ROMs contain a small
+        // non-parsed trailer here, and open+save should keep it byte-identical.
+        AddOrUpdatePostDatabaseGapRaw(doc,
+            visibleEnd > lastGood ? rom.Skip(lastGood).Take(visibleEnd - lastGood).ToArray() : Array.Empty<byte>());
+
         int padLen = GetImmediatePaddingLength(rom, visibleEnd);
         int tailStart = Math.Min(rom.Length, visibleEnd + padLen);
         AddOrUpdateTrailingTailRaw(doc, tailStart < rom.Length ? rom.Skip(tailStart).ToArray() : Array.Empty<byte>());
         return doc;
+    }
+
+    public static int GetSerializedDatabaseLength(RomDocument doc)
+    {
+        if (doc == null)
+            return 0;
+
+        int length = 0;
+        var mergedGames = MergeGamesForBuild(doc.Games);
+
+        foreach (var game in mergedGames)
+        {
+            if (TryGetRawGameTitle(game, out var rawTitle) &&
+                string.Equals(game.Title, Encoding.ASCII.GetString(rawTitle), StringComparison.Ordinal))
+            {
+                length += rawTitle.Length;
+            }
+            else
+            {
+                length += Encoding.ASCII.GetByteCount(game.Title ?? string.Empty);
+            }
+
+            length += 1; // game title terminator
+
+            var mergedCheats = MergeCheatsForBuild(game.Cheats);
+            if (mergedCheats.Count > 0x7F)
+                throw new InvalidOperationException($"Game '{game.Title}' has too many cheats ({mergedCheats.Count}).");
+
+            length += 1; // cheat count byte
+
+            foreach (var cheat in mergedCheats)
+            {
+                if (TryGetRawCheatRecord(cheat, out var rawRecord) && RawCheatRecordMatches(cheat, rawRecord))
+                {
+                    length += rawRecord.Length;
+                    continue;
+                }
+
+                byte[] encodedName = EncodeCheatName(cheat.Name ?? string.Empty);
+                length += encodedName.Length;
+                length += 1; // cheat name terminator
+
+                int lineCount = cheat.Lines.Count;
+                if (lineCount == 0)
+                {
+                    length += 1; // empty line-count marker
+                    continue;
+                }
+
+                if (lineCount > 0x7F)
+                    throw new InvalidOperationException($"Cheat '{cheat.Name}' has invalid line count {lineCount}.");
+
+                length += 1; // encoded line-count byte
+                length += lineCount * 6; // address/value pairs
+            }
+        }
+
+        return length;
     }
 
     public byte[] Build(RomDocument doc)
@@ -234,16 +299,24 @@ public sealed class Equalizer : IRomFormat
             }
         }
 
-        if (capacity > 0 && buf.Count > capacity)
-            throw new InvalidOperationException($"Equalizer cheat database grew too large ({buf.Count} bytes) for available space ({capacity} bytes).");
+        byte[] gap = TryGetPostDatabaseGapRaw(doc, out var foundGap) ? foundGap : Array.Empty<byte>();
+        int required = buf.Count + gap.Length;
+
+        if (capacity > 0 && required > capacity)
+            throw new InvalidOperationException($"Equalizer cheat database grew too large ({required} bytes incl. preserved trailer) for available space ({capacity} bytes).");
 
         if (capacityEnd <= start)
-            capacityEnd = Math.Min(rom.Length, start + buf.Count);
+            capacityEnd = Math.Min(rom.Length, start + required);
 
         for (int i = start; i < capacityEnd && i < rom.Length; i++)
             rom[i] = 0xFF;
-        for (int i = 0; i < buf.Count && (start + i) < rom.Length; i++)
-            rom[start + i] = buf[i];
+
+        int writePos = start;
+        for (int i = 0; i < buf.Count && writePos < rom.Length; i++, writePos++)
+            rom[writePos] = buf[i];
+
+        for (int i = 0; i < gap.Length && writePos < rom.Length; i++, writePos++)
+            rom[writePos] = gap[i];
 
         if (TryGetTrailingTailRaw(doc, out var tail) && tail.Length > 0)
         {
@@ -626,6 +699,21 @@ public sealed class Equalizer : IRomFormat
     {
         s_rawGameTitles.Remove(key);
         s_rawGameTitles.Add(key, value);
+    }
+
+    private static void AddOrUpdatePostDatabaseGapRaw(RomDocument doc, byte[] value)
+    {
+        s_rawPostDatabaseGap.Remove(doc);
+        s_rawPostDatabaseGap.Add(doc, value);
+    }
+
+    private static bool TryGetPostDatabaseGapRaw(RomDocument doc, out byte[] gap)
+    {
+        gap = Array.Empty<byte>();
+        if (!s_rawPostDatabaseGap.TryGetValue(doc, out var found) || found == null)
+            return false;
+        gap = found;
+        return true;
     }
 
     private static void AddOrUpdateTrailingTailRaw(RomDocument doc, byte[] value)

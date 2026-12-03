@@ -17,6 +17,9 @@ partial class MainForm
     private ComboBox cmbRomSize;
     private Button btnManualDump;
     private Button btnFlashCartridge;
+    private Button btnDumpMemoryCard1;
+    private Button btnDumpMemoryCard2;
+    private Button btnUploadMemoryCard;
     private Button btnAddGame;
     private Button btnRemoveGame;
 
@@ -67,6 +70,9 @@ partial class MainForm
         cmbRomSize = new ComboBox();
         btnManualDump = new Button();
         btnFlashCartridge = new Button();
+        btnDumpMemoryCard1 = new Button();
+        btnDumpMemoryCard2 = new Button();
+        btnUploadMemoryCard = new Button();
         btnAddGame = new Button();
         btnRemoveGame = new Button();
         splitMain = new SplitContainer();
@@ -145,9 +151,12 @@ partial class MainForm
         grpNops.Controls.Add(cmbRomSize);
         grpNops.Controls.Add(btnManualDump);
         grpNops.Controls.Add(btnFlashCartridge);
+        grpNops.Controls.Add(btnDumpMemoryCard1);
+        grpNops.Controls.Add(btnDumpMemoryCard2);
+        grpNops.Controls.Add(btnUploadMemoryCard);
         grpNops.Location = new Point(634, 38);
         grpNops.Name = "grpNops";
-        grpNops.Size = new Size(423, 86);
+        grpNops.Size = new Size(423, 117);
         grpNops.TabIndex = 200;
         grpNops.TabStop = false;
         grpNops.Text = "NOPS";
@@ -185,14 +194,14 @@ partial class MainForm
         cmbRomSize.DropDownStyle = ComboBoxStyle.DropDownList;
         cmbRomSize.Location = new Point(12, 54);
         cmbRomSize.Name = "cmbRomSize";
-        cmbRomSize.Size = new Size(89, 23);
+        cmbRomSize.Size = new Size(122, 23);
         cmbRomSize.TabIndex = 203;
         // 
         // btnManualDump
         // 
-        btnManualDump.Location = new Point(108, 54);
+        btnManualDump.Location = new Point(140, 54);
         btnManualDump.Name = "btnManualDump";
-        btnManualDump.Size = new Size(143, 23);
+        btnManualDump.Size = new Size(130, 23);
         btnManualDump.TabIndex = 204;
         btnManualDump.Text = "Manual Dump";
         btnManualDump.UseVisualStyleBackColor = true;
@@ -200,13 +209,43 @@ partial class MainForm
         // 
         // btnFlashCartridge
         // 
-        btnFlashCartridge.Location = new Point(257, 54);
+        btnFlashCartridge.Location = new Point(276, 54);
         btnFlashCartridge.Name = "btnFlashCartridge";
-        btnFlashCartridge.Size = new Size(150, 23);
+        btnFlashCartridge.Size = new Size(131, 23);
         btnFlashCartridge.TabIndex = 205;
         btnFlashCartridge.Text = "Flash Cartridge";
         btnFlashCartridge.UseVisualStyleBackColor = true;
         btnFlashCartridge.Click += btnFlashCartridge_Click;
+        // 
+        // btnDumpMemoryCard1
+        // 
+        btnDumpMemoryCard1.Location = new Point(12, 85);
+        btnDumpMemoryCard1.Name = "btnDumpMemoryCard1";
+        btnDumpMemoryCard1.Size = new Size(126, 23);
+        btnDumpMemoryCard1.TabIndex = 206;
+        btnDumpMemoryCard1.Text = "Dump MC Slot 1";
+        btnDumpMemoryCard1.UseVisualStyleBackColor = true;
+        btnDumpMemoryCard1.Click += btnDumpMemoryCard1_Click;
+        // 
+        // btnDumpMemoryCard2
+        // 
+        btnDumpMemoryCard2.Location = new Point(144, 85);
+        btnDumpMemoryCard2.Name = "btnDumpMemoryCard2";
+        btnDumpMemoryCard2.Size = new Size(126, 23);
+        btnDumpMemoryCard2.TabIndex = 207;
+        btnDumpMemoryCard2.Text = "Dump MC Slot 2";
+        btnDumpMemoryCard2.UseVisualStyleBackColor = true;
+        btnDumpMemoryCard2.Click += btnDumpMemoryCard2_Click;
+        // 
+        // btnUploadMemoryCard
+        // 
+        btnUploadMemoryCard.Location = new Point(276, 85);
+        btnUploadMemoryCard.Name = "btnUploadMemoryCard";
+        btnUploadMemoryCard.Size = new Size(131, 23);
+        btnUploadMemoryCard.TabIndex = 208;
+        btnUploadMemoryCard.Text = "Upload Memory Card";
+        btnUploadMemoryCard.UseVisualStyleBackColor = true;
+        btnUploadMemoryCard.Click += btnUploadMemoryCard_Click;
         // 
         // btnAddGame
         // 
@@ -229,7 +268,7 @@ partial class MainForm
         // splitMain
         // 
         splitMain.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-        splitMain.Location = new Point(12, 110);
+        splitMain.Location = new Point(12, 141);
         splitMain.Name = "splitMain";
         // 
         // splitMain.Panel1
@@ -249,7 +288,7 @@ partial class MainForm
         splitMain.Panel2.Controls.Add(btnAddCheat);
         splitMain.Panel2.Controls.Add(btnRemoveCheat);
         splitMain.Panel2.Controls.Add(dgvCodes);
-        splitMain.Size = new Size(1045, 546);
+        splitMain.Size = new Size(1045, 515);
         splitMain.SplitterDistance = 353;
         splitMain.TabIndex = 9;
         // 
@@ -259,7 +298,7 @@ partial class MainForm
         tvGames.HideSelection = false;
         tvGames.Location = new Point(0, 0);
         tvGames.Name = "tvGames";
-        tvGames.Size = new Size(353, 546);
+        tvGames.Size = new Size(353, 515);
         tvGames.TabIndex = 0;
         tvGames.AfterSelect += tvGames_AfterSelect;
         // 

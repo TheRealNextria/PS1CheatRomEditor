@@ -75,6 +75,8 @@ dlg.ReportLine(line);
     private bool _suppressGridSync;
     private bool _suppressCheatUiEvents;
 
+    private string _lastParserInfo = string.Empty;
+
     public MainForm()
     {
 		    this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -157,6 +159,8 @@ dlg.ReportLine(line);
 
             // Try to match this ROM against roms.json / GSroms.json (if present).
             var jsonMatch = RomJsonMatcher.TryMatch(bytes, filePath);
+            IRomFormat? fmt = null;
+            string reason = string.Empty;
             if (jsonMatch != null)
             {
                 bool isGameShark = RomJsonMatcher.IsLikelyGameShark(jsonMatch);
@@ -180,9 +184,17 @@ dlg.ReportLine(line);
                     HandleCompressedRom(filePath, compressedOffset);
                     return;
                 }
+                // Hard JSON match wins: choose the parser directly instead of letting
+                // heuristic detection later claim the ROM as another format.
+                if (isGameShark)
+                    fmt = new Gameshark();
+                else if (isEqualizer)
+                    fmt = new Equalizer();
+                else
+                    fmt = new Xplorer();
             }
-
-            var fmt = RomFormatRegistry.Detect(bytes, out var reason);
+																					  
+            fmt ??= RomFormatRegistry.Detect(bytes, out reason);
             if (fmt == null)
             {
                 MessageBox.Show(this, reason, "Unsupported ROM", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -190,7 +202,34 @@ dlg.ReportLine(line);
             }
 
             _doc = fmt.Parse(filePath, bytes);
-            lblFormat.Text = $"Format: {_doc.FormatId}";
+            string parserName = fmt.GetType().Name;
+
+            if (jsonMatch != null)
+            {
+                string jsonName = "(unknown)";
+                try
+                {
+                    jsonName = jsonMatch.Name ?? "(unknown)";
+                }
+                catch
+                {
+                    jsonName = "(unknown)";
+                }
+
+                string offsetInfo = string.Empty;
+                if (RomJsonMatcher.TryGetCheatOffset(jsonMatch, out int cheatOffset))
+                    offsetInfo = $" | 0x{cheatOffset:X}";
+
+                _lastParserInfo = $"{parserName} | JSON | {jsonName}{offsetInfo}";
+            }
+            else
+            {
+                _lastParserInfo = string.IsNullOrWhiteSpace(reason)
+                    ? $"{parserName} | Detect"
+                    : $"{parserName} | Detect | {reason}";
+            }
+
+            lblFormat.Text = $"Format: {_doc.FormatId} | Parser: {_lastParserInfo}";
             lblRomPath.Text = $"ROM: {Path.GetFileName(filePath)}";
             lblCheatBlock.Text = $"Cheat block: 0x{_doc.CheatBlockOffset:X} - 0x{_doc.CheatBlockEndOffset:X}";
 
@@ -227,15 +266,113 @@ dlg.ReportLine(line);
             return;
         }
 
-        int used = _statusUsedBytesOverride ?? (_doc.CheatBlockEndOffset - _doc.CheatBlockOffset);
-        if (used < 0) used = 0;
+        int used;
+        int free;
 
-        int free = _statusFreeBytesOverride ?? GetImmediatePaddingLength(_doc.RomBytes, _doc.CheatBlockEndOffset);
+        if (!TryGetLiveCheatSpace(out used, out free))
+        {
+            used = _statusUsedBytesOverride ?? (_doc.CheatBlockEndOffset - _doc.CheatBlockOffset);
+            if (used < 0) used = 0;
+
+            free = _statusFreeBytesOverride ?? GetImmediatePaddingLength(_doc.RomBytes, _doc.CheatBlockEndOffset);
+        }
+
         int total = used + free;
         double percent = total > 0 ? (used * 100.0) / total : 0.0;
 
         statusLabel.Text =
-            $"Loaded {_doc.Games.Count} game(s). Cheat space: {percent:F1}% used ({free} bytes free)";
+            $"Loaded {_doc.Games.Count} game(s). Cheat space: {percent:F1}% used ({free} bytes free)" +
+            (string.IsNullOrWhiteSpace(_lastParserInfo) ? "" : $" | Parser: {_lastParserInfo}");
+    }
+
+    private bool TryGetLiveCheatSpace(out int used, out int free)
+    {
+        used = 0;
+        free = 0;
+
+        if (_doc == null)
+            return false;
+
+        try
+        {
+            if (_isFxDecoded)
+            {
+                if (_fxOriginalRomBytes == null || _fxVariant == null)
+                    return false;
+
+                var fmtDecoded = new Xplorer();
+                var rebuiltDecoded = fmtDecoded.Build(_doc);
+
+                int decodedLen = rebuiltDecoded.Length;
+                while (decodedLen > 0 && rebuiltDecoded[decodedLen - 1] == 0xFF)
+                    decodedLen--;
+
+                byte[] decodedPayload = rebuiltDecoded.Take(decodedLen).ToArray();
+
+                if (_fxDecodedTailBytes is { Length: > 0 })
+                {
+                    var combined = new byte[decodedPayload.Length + _fxDecodedTailBytes.Length];
+                    Buffer.BlockCopy(decodedPayload, 0, combined, 0, decodedPayload.Length);
+                    Buffer.BlockCopy(_fxDecodedTailBytes, 0, combined, decodedPayload.Length, _fxDecodedTailBytes.Length);
+                    decodedPayload = combined;
+                }
+
+                var packed = XplorerCheatEditorWinForms.Services.FxRecompressor.Recompress(decodedPayload, _fxVariant.Value);
+                int packedCapacity = Math.Max(0, _fxOriginalRomBytes.Length - _fxVariant.Value.Offset);
+
+                used = Math.Max(0, packed.Length);
+                free = Math.Max(0, packedCapacity - used);
+                return true;
+            }
+
+            var fmt = RomFormatRegistry.Detect(_doc.RomBytes, out _);
+            if (fmt == null)
+                return false;
+
+            int originalEnd = Math.Clamp(_doc.CheatBlockEndOffset, 0, _doc.RomBytes.Length);
+            int originalPad = GetImmediatePaddingLength(_doc.RomBytes, originalEnd);
+            int capacityEnd = Math.Min(_doc.RomBytes.Length, originalEnd + originalPad);
+            int capacity = Math.Max(0, capacityEnd - _doc.CheatBlockOffset);
+
+            if (fmt is Equalizer)
+            {
+                used = Equalizer.GetSerializedDatabaseLength(_doc);
+                if (capacity > 0)
+                {
+                    if (used > capacity)
+                        used = capacity;
+                    free = Math.Max(0, capacity - used);
+                }
+                else
+                {
+                    free = 0;
+                }
+                return true;
+            }
+
+            var rebuilt = fmt.Build(_doc);
+            var reparsed = fmt.Parse(_doc.SourcePath, rebuilt);
+
+            used = Math.Max(0, reparsed.CheatBlockEndOffset - reparsed.CheatBlockOffset);
+            if (capacity > 0)
+            {
+                if (used > capacity)
+                    used = capacity;
+                free = Math.Max(0, capacity - used);
+            }
+            else
+            {
+                free = 0;
+            }
+
+            return true;
+        }
+        catch
+        {
+            used = 0;
+            free = 0;
+            return false;
+        }
     }
 
     private static int GetImmediatePaddingLength(byte[] rom, int start)
@@ -1210,7 +1347,8 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                 _fxDecodedTailBytes = (_fxDecodedTailStart >= 0 && _fxDecodedTailStart < block.Length)
                     ? block.Skip(_fxDecodedTailStart).ToArray()
                     : Array.Empty<byte>();
-                lblFormat.Text = $"Format: {_doc.FormatId} (FX decoded)";
+                _lastParserInfo = "Xplorer | FX decoded";
+                lblFormat.Text = $"Format: {_doc.FormatId} (FX decoded) | Parser: {_lastParserInfo}";
                 lblRomPath.Text = $"ROM: {Path.GetFileName(romPath)}";
                 lblCheatBlock.Text =
                     $"Cheat block: 0x{_doc.CheatBlockOffset:X} - 0x{_doc.CheatBlockEndOffset:X}";
@@ -1384,7 +1522,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
             cmbRomSize.Items.Add(new ComboBoxItem<int>("256 KB", 256 * 1024));
             cmbRomSize.Items.Add(new ComboBoxItem<int>("384 KB", 384 * 1024));
             cmbRomSize.Items.Add(new ComboBoxItem<int>("512 KB", 512 * 1024));
-            cmbRomSize.Items.Add(new ComboBoxItem<int>("256 KB GS V2", 256 * 1024));
+            cmbRomSize.Items.Add(new ComboBoxItem<int>("256 KB GS V2/Equalizer", 256 * 1024));
             cmbRomSize.Items.Add(new ComboBoxItem<int>("512 KB GS V3", 512 * 1024));
             cmbRomSize.SelectedIndex = 2; // default 384 KB
         }
@@ -1668,6 +1806,111 @@ private string? GetSelectedComPort()
             OpenRomFromPath(sfd.FileName);
     }
 
+private async void btnDumpMemoryCard1_Click(object sender, EventArgs e)
+    {
+        await DumpMemoryCardAsync(0);
+    }
+
+    private async void btnDumpMemoryCard2_Click(object sender, EventArgs e)
+    {
+        await DumpMemoryCardAsync(1);
+    }
+
+    private async void btnUploadMemoryCard_Click(object sender, EventArgs e)
+    {
+        var com = GetSelectedComPort();
+        if (com == null)
+        {
+            MessageBox.Show(this, "Select a COM port first.", "Upload Memory Card", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        int? slot = PromptMemoryCardSlot();
+        if (!slot.HasValue)
+            return;
+
+        using var ofd = new OpenFileDialog
+        {
+            Title = $"Select memory card image for slot {slot.Value + 1}",
+            Filter = "Memory Card images (*.mcr;*.gme;*.mc)|*.mcr;*.gme;*.mc|All files (*.*)|*.*",
+            Multiselect = false
+        };
+
+        if (ofd.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        var confirm = MessageBox.Show(this,
+            $"This will upload the selected memory card image to slot {slot.Value + 1}.\n\nFile:\n{ofd.FileName}\n\nContinue?",
+            "Upload Memory Card",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning);
+
+        if (confirm != DialogResult.Yes)
+            return;
+
+        string nopsExe = Path.Combine(AppContext.BaseDirectory, "Tools", "NOPS.exe");
+        var result = await RunWithNopsDialogAsync($"Uploading Memory Card {slot.Value + 1}…",
+            (cb, ct) => NopsMemoryCardService.UploadMemoryCardAsync(nopsExe, slot.Value, com, ofd.FileName, this, cb, ct));
+
+        if (!result.Success)
+        {
+            MessageBox.Show(this, result.Error ?? "Upload failed.", "Upload Memory Card", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        MessageBox.Show(this, $"Memory card slot {slot.Value + 1} uploaded successfully.", "Upload Memory Card", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private async Task DumpMemoryCardAsync(int slot)
+    {
+        int displaySlot = slot + 1;
+        var com = GetSelectedComPort();
+        if (com == null)
+        {
+            MessageBox.Show(this, "Select a COM port first.", $"Dump Memory Card {displaySlot}", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var sfd = new SaveFileDialog
+        {
+            Title = $"Save memory card slot {displaySlot} as",
+            Filter = "Memory Card image (*.mcr)|*.mcr|All files (*.*)|*.*",
+            FileName = $"memory_card_slot{displaySlot}.mcr",
+            AddExtension = true,
+            OverwritePrompt = true
+        };
+
+        if (sfd.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        string nopsExe = Path.Combine(AppContext.BaseDirectory, "Tools", "NOPS.exe");
+        var result = await RunWithNopsDialogAsync($"Dumping Memory Card {displaySlot}…",
+            (cb, ct) => NopsMemoryCardService.DumpMemoryCardAsync(nopsExe, slot, com, sfd.FileName, this, cb, ct));
+
+        if (!result.Success)
+        {
+            MessageBox.Show(this, result.Error ?? "Dump failed.", $"Dump Memory Card {displaySlot}", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        MessageBox.Show(this, $"Memory card slot {displaySlot} dumped successfully.\n\n{sfd.FileName}", $"Dump Memory Card {displaySlot}", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private int? PromptMemoryCardSlot()
+    {
+        var result = MessageBox.Show(this,
+            "Upload to memory card slot 1?\n\nChoose Yes for slot 1, No for slot 2, or Cancel to abort.",
+            "Select Memory Card Slot",
+            MessageBoxButtons.YesNoCancel,
+            MessageBoxIcon.Question);
+
+        return result switch
+        {
+            DialogResult.Yes => 0,
+            DialogResult.No => 1,
+            _ => null
+        };
+    }
 
     private sealed class ComboBoxItem<T>
     {
