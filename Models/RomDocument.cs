@@ -43,5 +43,14 @@ public sealed class CodeLine
     public uint Address { get; set; }
     public ushort Value { get; set; }
 
-    public override string ToString() => $"${Address:X8} {Value:X4}";
+    /// <summary>
+    /// Upper 16 bits of a 32-bit value. Only Action Replay carts with 0x90 (32-bit write)
+    /// codes use it (GameShark v1.99 layout); everywhere else it stays 0.
+    /// </summary>
+    public ushort ValueHigh { get; set; }
+
+    /// <summary>The value as shown and typed: 4 hex digits, or 8 for a 32-bit value.</summary>
+    public string ValueText => ValueHigh != 0 ? $"{ValueHigh:X4}{Value:X4}" : $"{Value:X4}";
+
+    public override string ToString() => $"${Address:X8} {ValueText}";
 }

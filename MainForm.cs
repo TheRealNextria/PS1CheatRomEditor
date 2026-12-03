@@ -484,7 +484,7 @@ dlg.ReportLine(line);
         dgvCodes.Rows.Clear();
 
         foreach (var line in c.Lines)
-            dgvCodes.Rows.Add(line.Address.ToString("X8"), line.Value.ToString("X4"));
+            dgvCodes.Rows.Add(line.Address.ToString("X8"), line.ValueText);
 
         _suppressGridSync = false;
         _suppressCheatUiEvents = false;
@@ -932,7 +932,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
         dgvCodes.Rows.Clear();
         foreach (var l in lines)
         {
-            dgvCodes.Rows.Add(l.Address.ToString("X8"), l.Value.ToString("X4"));
+            dgvCodes.Rows.Add(l.Address.ToString("X8"), l.ValueText);
         }
     }
     finally
@@ -959,13 +959,17 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
             if (string.IsNullOrWhiteSpace(addrStr) && string.IsNullOrWhiteSpace(valStr))
                 continue;
 
-            if (addrStr.Length != 8 || valStr.Length != 4 ||
-                !TryParseHex32(addrStr, out var addr) || !TryParseHex16(valStr, out var val))
+            // 8-digit values (32-bit 0x90 codes) only exist in the GameShark v1.99 / Action Replay layout.
+            bool allow32 = _fmt is GameShark199 && !_isFxDecoded;
+            if (addrStr.Length != 8 || !(valStr.Length == 4 || (allow32 && valStr.Length == 8)) ||
+                !TryParseHex32(addrStr, out var addr) || !TryParseHex32(valStr, out var val32))
             {
-                statusLabel.Text = "Address must be 8 hex chars and value 4 hex chars.";
+                statusLabel.Text = allow32
+                    ? "Address must be 8 hex chars and value 4 or 8 hex chars."
+                    : "Address must be 8 hex chars and value 4 hex chars.";
                 continue;
             }
-            lines.Add(new CodeLine { Address = addr, Value = val });
+            lines.Add(new CodeLine { Address = addr, Value = (ushort)(val32 & 0xFFFF), ValueHigh = (ushort)(val32 >> 16) });
         }
 
         _selectedCheat.Lines.Clear();
@@ -1008,7 +1012,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                 {
                     name = c.Name,
                     noCode = c.IsNoCodeNote,
-                    codes = c.Lines.Select(l => new { address = l.Address.ToString("X8"), value = l.Value.ToString("X4") }).ToList()
+                    codes = c.Lines.Select(l => new { address = l.Address.ToString("X8"), value = l.ValueText }).ToList()
                 }).ToList()
             }).ToList()
         };
@@ -1428,7 +1432,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                     c.Name.ToLowerInvariant().Contains(q) ||
                     c.Lines.Any(l =>
                         l.Address.ToString("X8").ToLowerInvariant().Contains(q) ||
-                        l.Value.ToString("X4").ToLowerInvariant().Contains(q));
+                        l.ValueText.ToLowerInvariant().Contains(q));
 
                 if (gameMatch || cheatMatch || q == "")
                     gameNode.Nodes.Add(new TreeNode(c.Name) { Tag = c });

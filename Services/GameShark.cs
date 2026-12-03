@@ -12,6 +12,15 @@ public sealed class Gameshark : IRomFormat
 
     public static int? ManualCheatBlockStart { get; set; }
 
+    // When set, the database is also found by its header game count at the usual offsets
+    // (cartridges whose list does not start with ACE COMBAT 2, e.g. Japanese Pro Action Replay).
+    // The registry tries this instance after Equalizer, so ROMs that already matched keep their parser.
+    private readonly bool _headerScan;
+
+    public Gameshark() : this(headerScan: false) { }
+
+    public Gameshark(bool headerScan) => _headerScan = headerScan;
+
     private static readonly ConditionalWeakTable<CheatEntry, byte[]> s_rawCheatRecords = new();
     private static readonly ConditionalWeakTable<GameEntry, byte[]> s_rawGameTitles = new();
     private static readonly ConditionalWeakTable<RomDocument, byte[]> s_rawTrailingTail = new();
@@ -26,7 +35,7 @@ public sealed class Gameshark : IRomFormat
             return false;
         }
 
-        if (TryFindDatabaseStart(rom, out int start))
+        if (TryFindDatabaseStart(rom, _headerScan, out int start))
         {
             reason = $"Matched GameShark 3.2-style cheat database at 0x{start:X}.";
             return true;
@@ -38,7 +47,7 @@ public sealed class Gameshark : IRomFormat
 
     public RomDocument Parse(string sourcePath, byte[] rom)
     {
-        if (!TryFindDatabaseStart(rom, out int start))
+        if (!TryFindDatabaseStart(rom, _headerScan, out int start))
             throw new InvalidOperationException("Could not locate GameShark cheat database.");
 
         var doc = new RomDocument
@@ -67,7 +76,7 @@ public sealed class Gameshark : IRomFormat
             if (p >= rom.Length) break;
 
             int gameStart = p;
-            if (!TryReadAsciiZ(rom, ref p, 96, out string titleRaw))
+            if (!TryReadTitleZ(rom, ref p, 96, out string titleRaw))
                 break;
 
             // Keep the title exactly as stored (some have trailing spaces, e.g. "ALUNDRA ").
@@ -184,7 +193,7 @@ public sealed class Gameshark : IRomFormat
             if (RawGameTitleMatches(game, out var rawTitle))
                 buf.AddRange(rawTitle);
             else
-                buf.AddRange(Encoding.ASCII.GetBytes(game.Title));
+                buf.AddRange(EncodeTitle(game.Title));
             buf.Add(0x00);
 
 			var cheats = game.Cheats
@@ -314,7 +323,7 @@ public sealed class Gameshark : IRomFormat
 
         rawTitle = foundRawTitle;
 
-        string decoded = Encoding.ASCII.GetString(rawTitle);
+        string decoded = DecodeTitle(rawTitle);
         return string.Equals(game.Title ?? string.Empty, decoded, StringComparison.Ordinal);
     }
 
@@ -375,7 +384,7 @@ public sealed class Gameshark : IRomFormat
         return true;
     }
 
-    private static bool TryFindDatabaseStart(byte[] rom, out int start)
+    private static bool TryFindDatabaseStart(byte[] rom, bool headerScan, out int start)
     {
         start = 0;
         if (rom == null || rom.Length < 0x1000)
@@ -387,6 +396,21 @@ public sealed class Gameshark : IRomFormat
     if (manual >= 0 && manual < rom.Length)
             {
                 start = manual;
+
+                // A JSON entry matched by version string can carry the offset of a sibling
+                // cartridge (e.g. Japanese PAR2 v2.3 vs GameShark USA v2.3). If no list starts
+                // there but one with a matching header count does at another usual offset, use that.
+                if (!HeaderCountMatchesList(rom, manual))
+                {
+                    foreach (int candidate in s_headerScanOffsets)
+                    {
+                        if (candidate != manual && HeaderCountMatchesList(rom, candidate))
+                        {
+                            start = candidate;
+                            break;
+                        }
+                    }
+                }
                 return true;
             }
         }
@@ -418,7 +442,54 @@ public sealed class Gameshark : IRomFormat
             }
         }
 
+        if (headerScan)
+        {
+            foreach (int candidate in s_headerScanOffsets)
+            {
+                if (HeaderCountMatchesList(rom, candidate))
+                {
+                    start = candidate;
+                    return true;
+                }
+            }
+        }
+
         return false;
+    }
+
+    // Offsets where GameShark-family cartridges keep the list (count in the two bytes before it).
+    private static readonly int[] s_headerScanOffsets = { 0x2C004, 0x24004, 0x1F004, 0x5F004 };
+
+    // True when exactly the header's number of games can be read from start.
+    // This is strict enough to reject other formats at the same offset.
+    private static bool HeaderCountMatchesList(byte[] rom, int start)
+    {
+        if (start < 2 || start >= rom.Length - 64)
+            return false;
+
+        int count = (rom[start - 2] << 8) | rom[start - 1];
+        if (count < 4 || count >= 0x2000)
+            return false;
+
+        int p = start;
+        for (int g = 0; g < count; g++)
+        {
+            if (!TryReadTitleZ(rom, ref p, 96, out string title) || !IsLikelyGameTitle(title.Trim()))
+                return false;
+            if (p >= rom.Length)
+                return false;
+
+            int cheatCount = rom[p++];
+            if (cheatCount == 0)
+                return false;
+            for (int c = 0; c < cheatCount; c++)
+                if (!TrySkipCheat(rom, ref p))
+                    return false;
+        }
+
+        // Walking exactly 'count' well-formed games is strict enough; what follows can be
+        // leftover bytes (the 2M Datel hack has 5 before its 0xFF fill).
+        return p <= rom.Length;
     }
 
     private static bool LooksLikeDatabaseAt(byte[] rom, int start)
@@ -586,6 +657,108 @@ public sealed class Gameshark : IRomFormat
         return false;
     }
 
+    // Game titles: ASCII, plus half-width katakana (0xA1-0xDF) on Japanese cartridges.
+    private static bool TryReadTitleZ(byte[] rom, ref int p, int maxLen, out string value)
+    {
+        value = string.Empty;
+        int start = p;
+        int end = Math.Min(rom.Length, p + maxLen);
+
+        while (p < end)
+        {
+            byte b = rom[p++];
+            if (b == 0x00)
+            {
+                if (p - 1 == start)
+                    return false;
+                value = DecodeTitle(rom.AsSpan(start, p - 1 - start));
+                return true;
+            }
+
+            if (!(b >= 0x20 && b <= 0x7E) && !IsHalfWidthKatakana(b))
+                break;
+        }
+
+        p = start;
+        return false;
+    }
+
+    private static bool IsHalfWidthKatakana(byte b) => b >= 0xA1 && b <= 0xDF;
+
+    // Shift-JIS single bytes 0xA1-0xDF map linearly onto U+FF61-U+FF9F.
+    private static char KatakanaChar(byte b) => (char)(0xFF61 + (b - 0xA1));
+
+    private static bool TryKatakanaByte(char c, out byte b)
+    {
+        b = 0;
+        if (c < '\uFF61' || c > '\uFF9F')
+            return false;
+        b = (byte)(0xA1 + (c - 0xFF61));
+        return true;
+    }
+
+    internal static string DecodeTitle(ReadOnlySpan<byte> raw)
+    {
+        var sb = new StringBuilder(raw.Length);
+        foreach (byte b in raw)
+        {
+            if (IsHalfWidthKatakana(b)) sb.Append(KatakanaChar(b));
+            else if (b >= 0x20 && b <= 0x7E) sb.Append((char)b);
+            else sb.Append($"[TK:{b:X2}]");
+        }
+        return sb.ToString();
+    }
+
+    private static readonly Lazy<Encoding?> s_shiftJis = new(() =>
+    {
+        try
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        }
+        catch { return null; }
+    });
+
+    // Only pairs that decode to one character and encode back to the same two bytes.
+    private static bool TryDecodeSjisSymbol(byte trail, out char c)
+    {
+        c = default;
+        var sjis = s_shiftJis.Value;
+        if (sjis == null || trail < 0x40 || trail == 0x7F || trail > 0xFC)
+            return false;
+        try
+        {
+            string s = sjis.GetString(new byte[] { 0x81, trail });
+            if (s.Length != 1)
+                return false;
+            var back = sjis.GetBytes(s);
+            if (back.Length != 2 || back[0] != 0x81 || back[1] != trail)
+                return false;
+            c = s[0];
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static bool TryEncodeSjisSymbol(char c, out byte trail)
+    {
+        trail = 0;
+        var sjis = s_shiftJis.Value;
+        if (sjis == null || c < 0x80)
+            return false;
+        try
+        {
+            var bytes = sjis.GetBytes(c.ToString());
+            if (bytes.Length != 2 || bytes[0] != 0x81)
+                return false;
+            trail = bytes[1];
+            return true;
+        }
+        catch { return false; }
+    }
+
+    internal static byte[] EncodeTitle(string text) => EncodeCheatName(text, Array.Empty<(byte, string)>());
+
     private static bool TryReadAsciiZ(byte[] rom, ref int p, int maxLen, out string value)
     {
         value = string.Empty;
@@ -715,7 +888,17 @@ public sealed class Gameshark : IRomFormat
                 continue;
 
             char c = text[i++];
-            bytes.Add(c >= 0x20 && c <= 0x7E ? (byte)c : (byte)'?');
+            if (c >= 0x20 && c <= 0x7E)
+                bytes.Add((byte)c);
+            else if (TryKatakanaByte(c, out byte kana))
+                bytes.Add(kana);
+            else if (TryEncodeSjisSymbol(c, out byte trail))
+            {
+                bytes.Add(0x81);
+                bytes.Add(trail);
+            }
+            else
+                bytes.Add((byte)'?');
         }
 
         return bytes.ToArray();
@@ -727,8 +910,18 @@ public sealed class Gameshark : IRomFormat
             return string.Empty;
 
         var sb = new StringBuilder(raw.Length + 16);
-        foreach (byte b in raw)
+        for (int i = 0; i < raw.Length; i++)
         {
+            byte b = raw[i];
+
+            // Shift-JIS symbols with lead byte 0x81 (e.g. 81 69 = "（") on Japanese cartridges.
+            if (b == 0x81 && i + 1 < raw.Length && TryDecodeSjisSymbol(raw[i + 1], out char sym))
+            {
+                sb.Append(sym);
+                i++;
+                continue;
+            }
+
             string? token = null;
             foreach (var t in tokens)
                 if (t.Token == b) { token = t.Text; break; }
@@ -737,6 +930,8 @@ public sealed class Gameshark : IRomFormat
                 sb.Append(token);
             else if (b >= 0x20 && b <= 0x7E)
                 sb.Append((char)b);
+            else if (IsHalfWidthKatakana(b))
+                sb.Append(KatakanaChar(b));
             else
                 sb.Append($"[TK:{b:X2}]");
         }

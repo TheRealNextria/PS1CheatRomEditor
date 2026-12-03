@@ -7,6 +7,7 @@ public static class RomFormatRegistry
         new GameShark199(),
         new Gameshark(),
         new Equalizer(),
+        new Gameshark(headerScan: true),
         new Xplorer(),
     };
 
