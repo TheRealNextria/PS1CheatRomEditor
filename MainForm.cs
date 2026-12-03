@@ -1280,105 +1280,58 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
     }
 
     private void HandleCompressedRom(string romPath, int cheatOffset)
-{
-    string offsetHex = "0x" + cheatOffset.ToString("X");
-
-    string fxExe = Path.Combine(AppContext.BaseDirectory, "Tools", "FxTokenDecoder.exe");
-    if (!File.Exists(fxExe))
     {
-        MessageBox.Show(this,
-            "FxTokenDecoder.exe niet gevonden in dezelfde map als PS1 Cheat ROM Editor.\n" +
-            "Zet de decompressor daar neer.",
-            "FxTokenDecoder ontbreekt",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Error);
-        return;
-    }
-
-    string tmpDir = Path.Combine(AppContext.BaseDirectory, "tmp");
-    Directory.CreateDirectory(tmpDir);
-
-    string baseName = Path.GetFileNameWithoutExtension(romPath);
-    string outTextPath = Path.Combine(tmpDir, baseName + "_decoded.txt");
-
-    var psi = new ProcessStartInfo
-    {
-        FileName = fxExe,
-        Arguments = $"\"{romPath}\" {offsetHex} \"{outTextPath}\" 200000",
-        UseShellExecute = false,
-        CreateNoWindow = true,
-    };
-
         try
         {
-            using var proc = Process.Start(psi);
-            proc?.WaitForExit();
-
-            string rawPath = Path.Combine(tmpDir, "decoded_lzw_raw.bin");
-            if (proc?.ExitCode == 0 && File.Exists(rawPath))
-            {
-                byte[] originalRom = File.ReadAllBytes(romPath);
-                byte[] block = File.ReadAllBytes(rawPath);
-
-                // Load variant info written by FxTokenDecoder (needed for recompress / repack).
-                string variantPath = Path.Combine(tmpDir, "decoded_variant.txt");
-                if (!XplorerCheatEditorWinForms.Services.FxRecompressor.TryLoadVariantFile(variantPath, out var variant, out var varErr))
-                {
-                    MessageBox.Show(this,
-                        "decoded_variant.txt ontbreekt of kon niet worden gelezen.\n\n" + varErr,
-                        "FX variant ontbreekt",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
-                    return;
-                }
-
-                _isFxDecoded = true;
-                _fxOriginalRomBytes = originalRom;
-                _fxVariant = variant;
-
-                GetCompressedBlockSpace(originalRom, cheatOffset, out int packedUsed, out int packedFree);
-                _statusUsedBytesOverride = packedUsed;
-                _statusFreeBytesOverride = packedFree;
-
-                // Use decompressed block as ROM for parser: cheat block at offset 0
-                Xplorer.ManualCheatBlockStart = 0;
-                var fmt = new Xplorer();
-                var doc = fmt.Parse(romPath, block);
-
-                _doc = doc;
-
-                // Preserve any trailing bytes after the last parsed cheat. Some FX ROMs contain
-                // non-cheat tail bytes that must be preserved for byte-identical repacks.
-                _fxDecodedTailStart = _doc.CheatBlockEndOffset;
-                _fxDecodedTailBytes = (_fxDecodedTailStart >= 0 && _fxDecodedTailStart < block.Length)
-                    ? block.Skip(_fxDecodedTailStart).ToArray()
-                    : Array.Empty<byte>();
-                _lastParserInfo = "Xplorer | FX decoded";
-                lblFormat.Text = $"Format: {_doc.FormatId} (FX decoded) | Parser: {_lastParserInfo}";
-                lblRomPath.Text = $"ROM: {Path.GetFileName(romPath)}";
-                lblCheatBlock.Text =
-                    $"Cheat block: 0x{_doc.CheatBlockOffset:X} - 0x{_doc.CheatBlockEndOffset:X}";
-
-                this.txtCheatBlockStart.Text = _doc.CheatBlockOffset.ToString("X");
-                this.txtCheatBlockEnd.Text = _doc.CheatBlockEndOffset.ToString("X");
-
-                PopulateTree();
-                UpdateUiEnabled(true);
-                UpdateCheatSpaceStatus();
-            }
-            else
+            byte[] originalRom = File.ReadAllBytes(romPath);
+            if (!XplorerCheatEditorWinForms.Services.FxDecompressor.TryDecompress(originalRom, cheatOffset, out var block, out var variant, out var decErr))
             {
                 MessageBox.Show(this,
-                    "FxTokenDecoder kon de ROM niet succesvol decoderen (decoded_lzw_raw.bin ontbreekt).",
+                    "De FX-cheatlijst kon niet worden gedecomprimeerd.\n\n" + decErr,
                     "Decompressie mislukt",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
+                return;
             }
+
+            _isFxDecoded = true;
+            _fxOriginalRomBytes = originalRom;
+            _fxVariant = variant;
+
+            GetCompressedBlockSpace(originalRom, cheatOffset, out int packedUsed, out int packedFree);
+            _statusUsedBytesOverride = packedUsed;
+            _statusFreeBytesOverride = packedFree;
+
+            // Use decompressed block as ROM for parser: cheat block at offset 0
+            Xplorer.ManualCheatBlockStart = 0;
+            var fmt = new Xplorer();
+            var doc = fmt.Parse(romPath, block);
+
+            _doc = doc;
+
+            // Preserve any trailing bytes after the last parsed cheat. Some FX ROMs contain
+            // non-cheat tail bytes that must be preserved for byte-identical repacks.
+            _fxDecodedTailStart = _doc.CheatBlockEndOffset;
+            _fxDecodedTailBytes = (_fxDecodedTailStart >= 0 && _fxDecodedTailStart < block.Length)
+                ? block.Skip(_fxDecodedTailStart).ToArray()
+                : Array.Empty<byte>();
+            _lastParserInfo = "Xplorer | FX decoded";
+            lblFormat.Text = $"Format: {_doc.FormatId} (FX decoded) | Parser: {_lastParserInfo}";
+            lblRomPath.Text = $"ROM: {Path.GetFileName(romPath)}";
+            lblCheatBlock.Text =
+                $"Cheat block: 0x{_doc.CheatBlockOffset:X} - 0x{_doc.CheatBlockEndOffset:X}";
+
+            this.txtCheatBlockStart.Text = _doc.CheatBlockOffset.ToString("X");
+            this.txtCheatBlockEnd.Text = _doc.CheatBlockEndOffset.ToString("X");
+
+            PopulateTree();
+            UpdateUiEnabled(true);
+            UpdateCheatSpaceStatus();
         }
         catch (Exception ex)
         {
             MessageBox.Show(this,
-                "Fout bij starten van FxTokenDecoder:\n" + ex.Message,
+                "Fout bij openen van de FX-ROM:\n" + ex.Message,
                 "Fout",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);

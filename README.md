@@ -44,7 +44,6 @@ Built-in support for dumping and flashing via **NOPS (Unirom / PSXSerial)**
 - .NET 8 Runtime (if not self-contained build)
 - `Tools` folder with:
   - `NOPS.exe`
-  - `FxTokenDecoder.exe` (for FX ROMs)
   - `roms.json` / `GSroms.json / Equalizer.json`
 
 ---
