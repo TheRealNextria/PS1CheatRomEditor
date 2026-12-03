@@ -22,6 +22,8 @@ public sealed class RomJsonEntry
     public string CheatOffset { get; set; } = "";
     public string RomSize { get; set; } = "";
     public bool Compressed { get; set; }
+    // Optional explicit parser, e.g. "gameshark199".
+    public string Format { get; set; } = "";
 }
 
 public static class RomJsonMatcher
@@ -163,6 +165,9 @@ public static class RomJsonMatcher
         return name.Contains("gameshark", System.StringComparison.OrdinalIgnoreCase)
             || version.Contains("gameshark", System.StringComparison.OrdinalIgnoreCase);
     }
+
+    public static bool IsGameShark199(RomJsonEntry entry) =>
+        entry != null && string.Equals(entry.Format, "gameshark199", System.StringComparison.OrdinalIgnoreCase);
 
     public static bool IsLikelyEqualizer(RomJsonEntry entry)
     {

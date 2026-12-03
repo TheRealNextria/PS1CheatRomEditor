@@ -53,8 +53,16 @@ public sealed class Gameshark : IRomFormat
         int lastGood = start;
         int safety = 0;
 
+        // The two bytes before the database hold the number of games (big-endian).
+        // Stop there: re-flashed carts can contain stale records after the real list.
+        int headerCount = start >= 2 ? (rom[start - 2] << 8) | rom[start - 1] : 0;
+        bool useHeaderCount = headerCount > 0 && headerCount < 0x2000;
+
         while (p < rom.Length && safety++ < 200000)
         {
+            if (useHeaderCount && doc.Games.Count >= headerCount)
+                break;
+
             while (p < rom.Length && (rom[p] == 0x00 || rom[p] == 0xFF)) p++;
             if (p >= rom.Length) break;
 
@@ -62,8 +70,9 @@ public sealed class Gameshark : IRomFormat
             if (!TryReadAsciiZ(rom, ref p, 96, out string titleRaw))
                 break;
 
-            string title = titleRaw.Trim();
-            if (!IsLikelyGameTitle(title))
+            // Keep the title exactly as stored (some have trailing spaces, e.g. "ALUNDRA ").
+            string title = titleRaw;
+            if (!IsLikelyGameTitle(title.Trim()))
                 break;
 
             if (p >= rom.Length)
@@ -98,6 +107,10 @@ public sealed class Gameshark : IRomFormat
             if (p <= gameStart)
                 break;
         }
+
+        if (doc.Games.Count == 0)
+            throw new InvalidOperationException(
+                $"No GameShark games could be read at 0x{start:X}. This ROM version is not supported yet (saving it would damage the cheat list).");
 
         doc.CheatBlockEndOffset = FindCheatBlockEnd(rom, start);
         if (doc.CheatBlockEndOffset > lastGood)
@@ -197,36 +210,14 @@ public sealed class Gameshark : IRomFormat
                 if (cheatName.EndsWith(" .off", StringComparison.Ordinal))
                 {
                     enabled = false;
-                    cheatName = cheatName.Substring(0, cheatName.Length - 5).TrimEnd();
-                }
-
-                if ((cheat.IsNoCodeNote || cheat.Lines.Count == 0) &&
-                    s_rawCheatRecords.TryGetValue(cheat, out var rawNote))
-                {
-                    string decodedRawNote = DecodeNoteRecord(rawNote);
-                    if (string.Equals(cheatName, decodedRawNote, StringComparison.Ordinal))
-                    {
-                        buf.AddRange(rawNote);
-                        continue;
-                    }
+                    cheatName = cheatName.Substring(0, cheatName.Length - 5);
                 }
 
                 if (cheat.IsNoCodeNote || cheat.Lines.Count == 0)
                 {
-                    var noteParts = cheatName
-                        .Split(new[] { " / " }, StringSplitOptions.None)
-                        .Where(x => !string.IsNullOrWhiteSpace(x))
-                        .ToList();
-
-                    if (noteParts.Count == 0)
-                        noteParts.Add(string.Empty);
-
-                    for (int i = 0; i < noteParts.Count; i++)
-                    {
-                        WriteNameZ(noteParts[i]);
-                        if (i < noteParts.Count - 1)
-                            buf.Add(0x00);
-                    }
+                    // Text-only note: name, terminator, then a count byte with zero lines.
+                    WriteCheatNameZ(cheat, cheatName);
+                    buf.Add((byte)(enabled ? 0x80 : 0x00));
                     continue;
                 }
 
@@ -340,7 +331,7 @@ public sealed class Gameshark : IRomFormat
         if (currentName.EndsWith(" .off", StringComparison.Ordinal))
         {
             currentEnabled = false;
-            currentName = currentName.Substring(0, currentName.Length - 5).TrimEnd();
+            currentName = currentName.Substring(0, currentName.Length - 5);
         }
 
         int p = 0;
@@ -349,11 +340,12 @@ public sealed class Gameshark : IRomFormat
         if (p >= rawRecord.Length)
             return false;
 
-        if (!LooksLikeCodeRecord(rawRecord, p))
+        if ((rawRecord[p] & 0x7F) == 0)
         {
-            string decodedNote = DecodeNoteRecord(rawRecord);
             return (cheat.IsNoCodeNote || cheat.Lines.Count == 0)
-                && string.Equals(currentName, decodedNote, StringComparison.Ordinal);
+                && p + 1 == rawRecord.Length
+                && currentEnabled == ((rawRecord[p] & 0x80) != 0)
+                && string.Equals(currentName, DecodeCheatName(rawName), StringComparison.Ordinal);
         }
 
         int flagsCount = rawRecord[p++];
@@ -364,8 +356,8 @@ public sealed class Gameshark : IRomFormat
             return false;
 
         string decodedName = DecodeCheatName(rawName);
-		if (!string.Equals(currentName.TrimEnd(), decodedName.TrimEnd(), StringComparison.Ordinal))
-		return false;
+        if (!string.Equals(currentName, decodedName, StringComparison.Ordinal))
+            return false;
         if (currentEnabled != enabled)
             return false;
         if (cheat.IsNoCodeNote || cheat.Lines.Count != lineCount)
@@ -488,20 +480,10 @@ public sealed class Gameshark : IRomFormat
             return false;
         if (p >= rom.Length) return false;
 
-        // Some GameShark entries are text-only note records with no code bytes.
-        if (!LooksLikeCodeRecord(rom, p))
+        // Text-only note records have a count byte with zero lines.
+        if ((rom[p] & 0x7F) == 0)
         {
-            if (p < rom.Length && rom[p] == 0x00)
-                p++;
-
-            // Allow at most one extra text-only line.
-            if (p < rom.Length && !LooksLikeCodeRecord(rom, p) && !LooksLikeGameRecordAt(rom, p))
-            {
-                int temp = p;
-                if (TryReadCheatNameBytes(rom, ref temp, out _))
-                    p = temp;
-            }
-
+            p++;
             return true;
         }
 
@@ -526,40 +508,14 @@ public sealed class Gameshark : IRomFormat
         if (p >= rom.Length)
             return false;
 
-        // Text-only / note record with no code bytes.
-        if (!LooksLikeCodeRecord(rom, p))
+        // Text-only note record: name, terminator, count byte with zero lines.
+        if ((rom[p] & 0x7F) == 0)
         {
-            var rawNote = new List<byte>(nameBytes.Length + 8);
-            rawNote.AddRange(nameBytes);
-            rawNote.Add(0x00);
-
-            string name = DecodeCheatName(nameBytes);
-
-            if (p < rom.Length && rom[p] == 0x00)
-            {
-                rawNote.Add(0x00);
-                p++;
-            }
-
-            // Allow at most one extra text-only line.
-            if (p < rom.Length && !LooksLikeCodeRecord(rom, p) && !LooksLikeGameRecordAt(rom, p))
-            {
-                int temp = p;
-                if (TryReadCheatNameBytes(rom, ref temp, out var extraBytes))
-                {
-                    string extra = DecodeCheatName(extraBytes);
-                    if (!string.IsNullOrWhiteSpace(extra))
-                        name = string.IsNullOrWhiteSpace(name) ? extra : name + " / " + extra;
-
-                    rawNote.AddRange(extraBytes);
-                    rawNote.Add(0x00);
-                    p = temp;
-                }
-            }
-
-            cheat.NameRaw = rawNote.ToArray();
-            cheat.Name = name;
-            if (!cheat.Name.EndsWith(" .off", StringComparison.Ordinal))
+            bool noteEnabled = (rom[p] & 0x80) != 0;
+            p++;
+            cheat.NameRaw = nameBytes.ToArray();
+            cheat.Name = DecodeCheatName(nameBytes);
+            if (!noteEnabled)
                 cheat.Name += " .off";
             cheat.IsNoCodeNote = true;
             return true;
@@ -603,26 +559,6 @@ public sealed class Gameshark : IRomFormat
 
         int bytesNeeded = 1 + (lineCount * 6);
         return p + bytesNeeded <= rom.Length;
-    }
-
-    private static bool LooksLikeGameRecordAt(byte[] rom, int p)
-    {
-        if (p < 0 || p >= rom.Length)
-            return false;
-
-        int temp = p;
-        if (!TryReadAsciiZ(rom, ref temp, 96, out string title))
-            return false;
-
-        title = title.Trim();
-        if (!IsLikelyGameTitle(title))
-            return false;
-
-        if (temp >= rom.Length)
-            return false;
-
-        int cheatCount = rom[temp];
-        return cheatCount > 0 && cheatCount <= 255;
     }
 
     private static bool TryReadCheatNameBytes(byte[] rom, ref int p, out byte[] nameBytes)
@@ -719,113 +655,73 @@ public sealed class Gameshark : IRomFormat
         return letters >= 1;
     }
 
-    private static byte[] EncodeCheatName(string text)
+    // Word tokens as stored in the GameShark firmware's own table (e.g. v2.1 @ 0x24360).
+    // The trailing spaces are part of the token text: 0xFF 0xFA " P1" = "Infinite Health P1".
+    internal static readonly (byte Token, string Text)[] s_tokens =
     {
+        (0xFF, "Infinite "),
+        (0xFE, "Always "),
+        (0xFD, "Player "),
+        (0xFC, "Unlimited "),
+        (0xFB, "Activate "),
+        (0xFA, "Health"),
+        (0xF9, "Energy"),
+        (0xF8, "Lives"),
+        (0xF7, "Have "),
+        (0xF6, "Key"),
+        (0x9C, "△"), // triangle
+        (0x9E, "□"), // square
+    };
+
+    internal static byte[] EncodeCheatName(string text) => EncodeCheatName(text, s_tokens);
+
+    internal static string DecodeCheatName(byte[] raw) => DecodeCheatName(raw, s_tokens);
+
+    internal static byte[] EncodeCheatName(string text, (byte Token, string Text)[] tokens)
+    {
+        var tokensLongestFirst = tokens.OrderByDescending(t => t.Text.Length).ToArray();
         text ??= string.Empty;
-
-        var tokens = new (string Phrase, byte Token)[]
-        {
-            ("Always", 0xFE),
-            ("Infinite", 0xFF),
-            ("Ammo", 0xFD),
-            ("Unlimited", 0xFC),
-            ("Special", 0xFB),
-            ("Level", 0xFA),
-            ("Energy", 0xF9),
-            ("Lives", 0xF8),
-            ("Have", 0xF7),
-            ("Keys", 0xF6),
-            ("△", 0x9C),
-            ("□", 0x9E),
-        };
-
-       static bool IsBoundary(string value, int idx)
-	{
-    if (idx < 0 || idx >= value.Length)
-        return true;
-
-    char c = value[idx];
-    return char.IsWhiteSpace(c)
-        || c == '+'
-        || c == '-'
-        || c == '('
-        || c == ')'
-        || c == ':'
-        || c == '/';
-	}
-
-        var orderedTokens = tokens.OrderByDescending(t => t.Phrase.Length).ToArray();
         var bytes = new List<byte>(text.Length + 8);
         int i = 0;
 
         while (i < text.Length)
         {
-            bool matched = false;
-
-            foreach (var t in orderedTokens)
+            // Unknown bytes are shown as [TK:XX]; write them back unchanged.
+            if (i + 7 <= text.Length && text[i] == '[' && text[i + 6] == ']' &&
+                text.AsSpan(i, 4).SequenceEqual("[TK:") &&
+                byte.TryParse(text.AsSpan(i + 4, 2), System.Globalization.NumberStyles.HexNumber, null, out byte tk))
             {
-                if (i + t.Phrase.Length > text.Length)
-                    continue;
+                bytes.Add(tk);
+                i += 7;
+                continue;
+            }
 
-                if (!text.AsSpan(i, t.Phrase.Length).Equals(t.Phrase.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            bool matched = false;
+            bool atWordStart = i == 0 || !char.IsLetterOrDigit(text[i - 1]);
+            foreach (var t in tokensLongestFirst)
+            {
+                bool isWord = char.IsLetter(t.Text[0]);
+                if (isWord && !atWordStart)
                     continue;
-
-                int end = i + t.Phrase.Length;
-				if (!IsBoundary(text, i - 1) || !IsBoundary(text, end))
-				continue;
+                if (string.CompareOrdinal(text, i, t.Text, 0, t.Text.Length) != 0 || i + t.Text.Length > text.Length)
+                    continue;
 
                 bytes.Add(t.Token);
-                i = end;
-
-                if (i < text.Length && text[i] == ' ')
-                    i++;
-
+                i += t.Text.Length;
                 matched = true;
                 break;
             }
-
             if (matched)
                 continue;
 
-            bytes.Add((byte)text[i]);
-            i++;
+            char c = text[i++];
+            bytes.Add(c >= 0x20 && c <= 0x7E ? (byte)c : (byte)'?');
         }
 
         return bytes.ToArray();
     }
 
-    private static string DecodeNoteRecord(byte[] raw)
-    {
-        if (raw == null || raw.Length == 0)
-            return string.Empty;
-
-        var parts = new List<string>();
-        var current = new List<byte>();
-
-        for (int i = 0; i < raw.Length; i++)
-        {
-            byte b = raw[i];
-            if (b == 0x00)
-            {
-                if (current.Count > 0)
-                {
-                    parts.Add(DecodeCheatName(current.ToArray()));
-                    current.Clear();
-                }
-            }
-            else
-            {
-                current.Add(b);
-            }
-        }
-
-        if (current.Count > 0)
-            parts.Add(DecodeCheatName(current.ToArray()));
-
-        return string.Join(" / ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
-    }
-
-    private static string DecodeCheatName(byte[] raw)
+    internal static string DecodeCheatName(byte[] raw, (byte Token, string Text)[] tokens)
     {
         if (raw == null || raw.Length == 0)
             return string.Empty;
@@ -833,77 +729,19 @@ public sealed class Gameshark : IRomFormat
         var sb = new StringBuilder(raw.Length + 16);
         foreach (byte b in raw)
         {
-            switch (b)
-            {
-                case 0xFF:
-                    AppendWord(sb, "Infinite");
-                    break;
-                case 0xFE:
-                    AppendWord(sb, "Always");
-                    break;
-                case 0xFD:
-                    AppendWord(sb, "Ammo");
-                    break;
-                case 0xFC:
-                    AppendWord(sb, "Unlimited");
-                    break;
-                case 0xFB:
-                    AppendWord(sb, "Special");
-                    break;
-                case 0xFA:
-                    AppendWord(sb, "Level");
-                    break;
-                case 0xF9:
-                    AppendWord(sb, "Energy");
-                    break;
-                case 0xF8:
-                    AppendWord(sb, "Lives");
-                    break;
-                case 0xF7:
-                    AppendWord(sb, "Have");
-                    break;
-                case 0xF6:
-                    AppendWord(sb, "Keys");
-                    break;
-                case 0x9C:
-                    AppendWord(sb, "△");
-                    break;
-                case 0x9E:
-                    AppendWord(sb, "□");
-                    break;
-                default:
-					if (b >= 0x20 && b <= 0x7E)
-					sb.Append((char)b);
-				else
-					sb.Append($"[TK:{b:X2}]");
-				break;
-            }
+            string? token = null;
+            foreach (var t in tokens)
+                if (t.Token == b) { token = t.Text; break; }
+
+            if (token != null)
+                sb.Append(token);
+            else if (b >= 0x20 && b <= 0x7E)
+                sb.Append((char)b);
+            else
+                sb.Append($"[TK:{b:X2}]");
         }
 
         return sb.ToString();
     }
 
-    private static void AppendWord(StringBuilder sb, string word)
-    {
-        if (sb.Length > 0)
-        {
-            char last = sb[sb.Length - 1];
-            if (!char.IsWhiteSpace(last) && last != '(' && last != ':' && last != '-')
-                sb.Append(' ');
-        }
-
-        sb.Append(word);
-
-        // GameShark token bytes usually represent whole words, and many entries do not
-        // store an explicit trailing space after the token. Add one here; NormalizeSpaces()
-        // will collapse duplicates when the ROM already contains a real space byte.
-        if (sb.Length > 0 && !char.IsWhiteSpace(sb[sb.Length - 1]))
-            sb.Append(' ');
-    }
-
-    private static string NormalizeSpaces(string s)
-    {
-        if (string.IsNullOrWhiteSpace(s)) return string.Empty;
-        return string.Join(" ", s.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries));
-    }
 }

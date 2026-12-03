@@ -77,6 +77,9 @@ dlg.ReportLine(line);
 
     private string _lastParserInfo = string.Empty;
 
+    // The parser the current document was opened with; used again for saving.
+    private IRomFormat? _fmt;
+
     public MainForm()
     {
 		    this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -155,7 +158,9 @@ dlg.ReportLine(line);
             // Reset any previous manual override.
             Xplorer.ManualCheatBlockStart = null;
             Gameshark.ManualCheatBlockStart = null;
+            GameShark199.ManualCheatBlockStart = null;
             Equalizer.ManualCheatBlockStart = null;
+            _fmt = null;
 
             // Try to match this ROM against roms.json / GSroms.json (if present).
             var jsonMatch = RomJsonMatcher.TryMatch(bytes, filePath);
@@ -163,14 +168,17 @@ dlg.ReportLine(line);
             string reason = string.Empty;
             if (jsonMatch != null)
             {
-                bool isGameShark = RomJsonMatcher.IsLikelyGameShark(jsonMatch);
+                bool isGameShark199 = RomJsonMatcher.IsGameShark199(jsonMatch);
+                bool isGameShark = !isGameShark199 && RomJsonMatcher.IsLikelyGameShark(jsonMatch);
                 bool isEqualizer = RomJsonMatcher.IsLikelyEqualizer(jsonMatch);
 
                 // If this ROM is marked as uncompressed, use the cheatOffset
                 // as a manual override for the cheat block start.
                 if (!jsonMatch.Compressed && RomJsonMatcher.TryGetCheatOffset(jsonMatch, out int cheatOffset))
                 {
-                    if (isGameShark)
+                    if (isGameShark199)
+                        GameShark199.ManualCheatBlockStart = cheatOffset;
+                    else if (isGameShark)
                         Gameshark.ManualCheatBlockStart = cheatOffset;
                     else if (isEqualizer)
                         Equalizer.ManualCheatBlockStart = cheatOffset;
@@ -186,7 +194,9 @@ dlg.ReportLine(line);
                 }
                 // Hard JSON match wins: choose the parser directly instead of letting
                 // heuristic detection later claim the ROM as another format.
-                if (isGameShark)
+                if (isGameShark199)
+                    fmt = new GameShark199();
+                else if (isGameShark)
                     fmt = new Gameshark();
                 else if (isEqualizer)
                     fmt = new Equalizer();
@@ -202,6 +212,7 @@ dlg.ReportLine(line);
             }
 
             _doc = fmt.Parse(filePath, bytes);
+            _fmt = fmt;
             string parserName = fmt.GetType().Name;
 
             if (jsonMatch != null)
@@ -325,7 +336,7 @@ dlg.ReportLine(line);
                 return true;
             }
 
-            var fmt = RomFormatRegistry.Detect(_doc.RomBytes, out _);
+            var fmt = _fmt ?? RomFormatRegistry.Detect(_doc.RomBytes, out _);
             if (fmt == null)
                 return false;
 
@@ -1163,7 +1174,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                 return;
             }
 
-            var fmt = RomFormatRegistry.Detect(_doc.RomBytes, out _);
+            var fmt = _fmt ?? RomFormatRegistry.Detect(_doc.RomBytes, out _);
             if (fmt == null) throw new InvalidOperationException("Format not detected.");
 
             var rebuilt = fmt.Build(_doc);
@@ -1207,6 +1218,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
         {
             Xplorer.ManualCheatBlockStart = null;
             Gameshark.ManualCheatBlockStart = null;
+            GameShark199.ManualCheatBlockStart = null;
             Equalizer.ManualCheatBlockStart = null;
         }
         else
@@ -1220,7 +1232,9 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                 return;
             }
 
-            if ((_doc.FormatId ?? string.Empty).StartsWith("gameshark", StringComparison.OrdinalIgnoreCase))
+            if (_fmt is GameShark199)
+                GameShark199.ManualCheatBlockStart = manualOffset;
+            else if ((_doc.FormatId ?? string.Empty).StartsWith("gameshark", StringComparison.OrdinalIgnoreCase))
                 Gameshark.ManualCheatBlockStart = manualOffset;
             else if ((_doc.FormatId ?? string.Empty).StartsWith("equalizer", StringComparison.OrdinalIgnoreCase))
                 Equalizer.ManualCheatBlockStart = manualOffset;
@@ -1243,7 +1257,9 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
             var bytes = File.ReadAllBytes(path);
             _statusUsedBytesOverride = null;
             _statusFreeBytesOverride = null;
-            var fmt = RomFormatRegistry.Detect(bytes, out var reason);
+            // Keep the parser the ROM was opened with; only re-detect when unknown.
+            string reason = string.Empty;
+            var fmt = _fmt ?? RomFormatRegistry.Detect(bytes, out reason);
             if (fmt == null)
             {
                 MessageBox.Show(this, reason, "Unsupported ROM",
@@ -1252,6 +1268,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
             }
 
             _doc = fmt.Parse(path, bytes);
+            _fmt = fmt;
             lblFormat.Text = $"Format: {_doc.FormatId}";
             lblRomPath.Text = $"ROM: {Path.GetFileName(path)}";
             lblCheatBlock.Text =

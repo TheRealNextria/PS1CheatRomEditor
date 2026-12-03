@@ -2,6 +2,7 @@
   "roms": [
     {
       "name": "GameShark (USA) v1.99e",
+      "format": "gameshark199",
       "versionOffset": "13590",
 	  "versionString": "GameShark PLAYSTATION Version 1.99",
       "cheatOffset": "1C013"
@@ -78,7 +79,7 @@
 	  "romSize": "0x80000",
       "versionOffset": "0xB0",
 	  "versionString": "Version 3.1 Ver 3.1 Ver 2.0    nor endorsed",
-      "cheatOffset": "1F004"
+      "cheatOffset": "5F004"
     }
 	]
 }

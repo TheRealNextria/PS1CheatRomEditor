@@ -4,6 +4,7 @@ public static class RomFormatRegistry
 {
     private static readonly List<IRomFormat> _formats = new()
     {
+        new GameShark199(),
         new Gameshark(),
         new Equalizer(),
         new Xplorer(),
