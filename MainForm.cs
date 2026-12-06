@@ -323,7 +323,7 @@ dlg.ReportLine(line);
                 }
 
                 var packed = XplorerCheatEditorWinForms.Services.FxRecompressor.Recompress(decodedPayload, _fxVariant.Value);
-                int packedCapacity = Math.Max(0, _fxOriginalRomBytes.Length - _fxVariant.Value.Offset);
+                int packedCapacity = XplorerCheatEditorWinForms.Services.FxRecompressor.GetCapacity(_fxOriginalRomBytes, _fxVariant.Value);
 
                 used = Math.Max(0, packed.Length);
                 free = Math.Max(0, packedCapacity - used);
@@ -380,6 +380,19 @@ dlg.ReportLine(line);
         }
     }
 
+    /// <summary>
+    /// Decoded size for the FX header: the list plus its FF FF FF FF end marker. Bytes the
+    /// decoder returns after that marker (left over from the last LZW code) do not count.
+    /// </summary>
+    private int GetFxDecodedSize(int listLength)
+    {
+        var tail = _fxDecodedTailBytes ?? Array.Empty<byte>();
+        int marker = 0;
+        while (marker < 4 && marker < tail.Length && tail[marker] == 0xFF)
+            marker++;
+        return marker == 4 ? listLength + 4 : listLength + tail.Length;
+    }
+
     private static int GetImmediatePaddingLength(byte[] rom, int start)
     {
         if (rom == null || start < 0 || start >= rom.Length)
@@ -390,28 +403,6 @@ dlg.ReportLine(line);
             i++;
 
         return i - start;
-    }
-
-    private static void GetCompressedBlockSpace(byte[] romBytes, int compressedStart, out int used, out int free)
-    {
-        used = 0;
-        free = 0;
-
-        if (romBytes == null || romBytes.Length == 0)
-            return;
-
-        if (compressedStart < 0)
-            compressedStart = 0;
-        if (compressedStart >= romBytes.Length)
-            return;
-
-        int end = romBytes.Length - 1;
-        while (end >= compressedStart && romBytes[end] == 0xFF)
-            end--;
-
-        int compressedEnd = Math.Max(compressedStart, end + 1);
-        used = Math.Max(0, compressedEnd - compressedStart);
-        free = Math.Max(0, romBytes.Length - compressedEnd);
     }
 
     private void PopulateTree()
@@ -1101,6 +1092,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                 // Records only, no padding: trailing FF bytes can be real data (a last value of
                 // FFFF), so they must not be trimmed.
                 byte[] decodedPayload = new Xplorer().BuildDecodedPayload(_doc);
+                int decodedSize = GetFxDecodedSize(decodedPayload.Length);
 
                 // Append preserved tail bytes from the original decoded block (if any).
                 if (_fxDecodedTailBytes is { Length: > 0 })
@@ -1114,34 +1106,17 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                 var packed = XplorerCheatEditorWinForms.Services.FxRecompressor.Recompress(decodedPayload, _fxVariant.Value);
 
                 int start = _fxVariant.Value.Offset;
-                if (start < 0 || start > _fxOriginalRomBytes.Length)
+                if (start < 8 || start > _fxOriginalRomBytes.Length)
                     throw new InvalidOperationException("Invalid FX offset from variant info.");
 
-                int availablePackedSpace = _fxOriginalRomBytes.Length - start;
-                if (packed.Length > availablePackedSpace)
-                    throw new InvalidOperationException(
-                        $"Compressed stream too large ({packed.Length} bytes) for available space ({availablePackedSpace} bytes)." +
-                        "\r\n\r\nThe repacked stream would extend past EOF.");
+                // Writes the stream, the header sizes (compressed incl. the 00 byte after the end
+                // code, decoded) and fills only the rest of the old stream with 0xFF.
+                var outRom = XplorerCheatEditorWinForms.Services.FxRecompressor.WriteStream(
+                    _fxOriginalRomBytes, _fxVariant.Value, packed, decodedSize);
 
-                // Optional exact roundtrip: if the repacked stream is byte-identical to the original
-                // compressed bytes, write the untouched ROM back out.
-                int originalPackedLen = Math.Max(0, Math.Min(_fxOriginalRomBytes.Length, _fxVariant.Value.CompressedEnd) - start);
-                bool packedMatchesOriginal = packed.Length == originalPackedLen;
-                if (packedMatchesOriginal)
+                if (outRom.AsSpan().SequenceEqual(_fxOriginalRomBytes))
                 {
-                    for (int i = 0; i < packed.Length; i++)
-                    {
-                        if (_fxOriginalRomBytes[start + i] != packed[i])
-                        {
-                            packedMatchesOriginal = false;
-                            break;
-                        }
-                    }
-                }
-
-                if (packedMatchesOriginal)
-                {
-                    File.WriteAllBytes(sfd.FileName, _fxOriginalRomBytes);
+                    File.WriteAllBytes(sfd.FileName, outRom);
 
                     MessageBox.Show(this,
                         "Saved patched ROM (FX repacked, byte-identical to original).",
@@ -1150,12 +1125,6 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
                     statusLabel.Text = "Saved patched ROM (FX repacked, byte-identical to original).";
                     return;
                 }
-
-                // Write packed stream back into the original ROM and fill the rest to EOF with 0xFF.
-                var outRom = (byte[])_fxOriginalRomBytes.Clone();
-                for (int i = start; i < outRom.Length; i++)
-                    outRom[i] = 0xFF;
-                Buffer.BlockCopy(packed, 0, outRom, start, packed.Length);
 
                 File.WriteAllBytes(sfd.FileName, outRom);
 
@@ -1302,9 +1271,10 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
             _fxOriginalRomBytes = originalRom;
             _fxVariant = variant;
 
-            GetCompressedBlockSpace(originalRom, cheatOffset, out int packedUsed, out int packedFree);
+            int packedUsed = variant.StreamEnd - variant.Offset;
+            int packedCapacity = XplorerCheatEditorWinForms.Services.FxRecompressor.GetCapacity(originalRom, variant);
             _statusUsedBytesOverride = packedUsed;
-            _statusFreeBytesOverride = packedFree;
+            _statusFreeBytesOverride = Math.Max(0, packedCapacity - packedUsed);
 
             // Use decompressed block as ROM for parser: cheat block at offset 0
             Xplorer.ManualCheatBlockStart = 0;

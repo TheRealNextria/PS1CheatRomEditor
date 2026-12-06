@@ -11,7 +11,7 @@ namespace XplorerCheatEditorWinForms.Services
     {
         // GameShark Pro v3 / PAR3 512KB dump:
         // bank select via /poke8 0x1F060030:
-        // 0x01 => Part1 (first 256KB), 0x03 => Part2 (second 256KB)
+        // 0x03 => Part1 (first 256KB), 0x01 => Part2 (second 256KB)
         public static async Task<NopsResult> DumpPar3_512KBAsync(string nopsExe, string comPort, string outFile, IWin32Window owner, Action<string>? onLine = null, CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(nopsExe) || !File.Exists(nopsExe))
@@ -21,6 +21,12 @@ namespace XplorerCheatEditorWinForms.Services
             string part1 = Path.Combine(tempDir, $"par3_part1_{Guid.NewGuid():N}.rom");
             string part2 = Path.Combine(tempDir, $"par3_part2_{Guid.NewGuid():N}.rom");
 
+            // NOPS exits with 0 even when it could not read from the PS1 (it only prints e.g.
+            // "There was no data for a long time!"), so keep its output for the error message.
+            var log = new NopsLog();
+            onLine = log.Wrap(onLine);
+            const int PartSize = 0x40000;
+
             try
             {
                 // Part1
@@ -29,6 +35,8 @@ namespace XplorerCheatEditorWinForms.Services
 
                 var d1 = await RunAsync(nopsExe, $"/dump 0x1F000000 0x40000 \"{part1}\" {comPort}", onLine, ct);
                 if (!d1.Success) return d1;
+                if (NopsLog.CheckDump(part1, PartSize, "part 1 of 2", log) is string err1)
+                    return NopsResult.Fail(err1);
 
                 // Part2
                 var r2 = await RunAsync(nopsExe, $"/poke8 0x1F060030 0x01 {comPort}", onLine, ct);
@@ -36,6 +44,8 @@ namespace XplorerCheatEditorWinForms.Services
 
                 var d2 = await RunAsync(nopsExe, $"/dump 0x1F000000 0x40000 \"{part2}\" {comPort}", onLine, ct);
                 if (!d2.Success) return d2;
+                if (NopsLog.CheckDump(part2, PartSize, "part 2 of 2", log) is string err2)
+                    return NopsResult.Fail(err2);
 
                 // Merge -> outFile
                 using (var outFs = new FileStream(outFile, FileMode.Create, FileAccess.Write, FileShare.None))

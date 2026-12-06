@@ -31,7 +31,13 @@ namespace XplorerCheatEditorWinForms.Services
 
             string lenHex = "0x" + sizeBytes.ToString("X");
             string args = $"/dump 0x1F000000 {lenHex} \"{outFile}\" {comPort}";
-            return await RunAsync(nopsExe, args, onLine, ct).ConfigureAwait(false);
+
+            // NOPS can exit with 0 without writing the file; check what it produced.
+            var log = new NopsLog();
+            var res = await RunAsync(nopsExe, args, log.Wrap(onLine), ct).ConfigureAwait(false);
+            if (res.Success && NopsLog.CheckDump(outFile, sizeBytes, "the dump", log) is string err)
+                return new NopsOpResult { Success = false, Error = err, ExitCode = res.ExitCode, Output = res.Output };
+            return res;
         }
 
         
@@ -43,16 +49,22 @@ public static async Task<NopsOpResult> DumpGsV2_256KBAsync(string nopsExe, strin
     string tempDir = Path.GetTempPath();
     string part1 = Path.Combine(tempDir, $"par2_part1_{Guid.NewGuid():N}.rom");
     string part2 = Path.Combine(tempDir, $"par2_part2_{Guid.NewGuid():N}.rom");
+    var log = new NopsLog();
+    onLine = log.Wrap(onLine);
 
     try
     {
         // Part1: 0x1F000000 length 0x20000
         var d1 = await RunAsync(nopsExe, $"/dump 0x1F000000 0x20000 \"{part1}\" {comPort}", onLine, ct).ConfigureAwait(false);
         if (!d1.Success) return d1;
+        if (NopsLog.CheckDump(part1, 0x20000, "part 1 of 2", log) is string err1)
+            return new NopsOpResult { Success = false, Error = err1 };
 
         // Part2: 0x1F040000 length 0x20000
         var d2 = await RunAsync(nopsExe, $"/dump 0x1F040000 0x20000 \"{part2}\" {comPort}", onLine, ct).ConfigureAwait(false);
         if (!d2.Success) return d2;
+        if (NopsLog.CheckDump(part2, 0x20000, "part 2 of 2", log) is string err2)
+            return new NopsOpResult { Success = false, Error = err2 };
 
         // Merge -> outFile
         try { Directory.CreateDirectory(Path.GetDirectoryName(outFile) ?? "."); } catch { }

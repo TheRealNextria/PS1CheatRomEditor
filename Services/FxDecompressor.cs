@@ -11,7 +11,10 @@ namespace XplorerCheatEditorWinForms.Services;
 public static class FxDecompressor
 {
     private const int CodeBits = 14;
-    private const int MaxCode = 1 << CodeBits;
+
+    /// <summary>Code that ends the stream; the dictionary only uses 256..3FFE.</summary>
+    public const int EndCode = 0x3FFF;
+    public const int LastDictCode = EndCode - 1;
 
     /// <summary>Same limit FxTokenDecoder.exe was always called with.</summary>
     public const int DefaultMaxCodes = 200000;
@@ -28,8 +31,8 @@ public static class FxDecompressor
             return false;
         }
 
-        // The reserved area after the compressed stream is filled with 0xFF; only the data up to
-        // the last non-FF byte is compressed. `end` is inclusive (as FxTokenDecoder wrote it).
+        // The stream ends with code 3FFF, so it is read up to the last non-FF byte at most
+        // (FF fill also reads as 3FFF). `end` is inclusive (as FxTokenDecoder wrote it).
         int end = rom.Length - 1;
         while (end >= offset && rom[end] == 0xFF)
             end--;
@@ -44,19 +47,23 @@ public static class FxDecompressor
         byte[]? best = null;
         long bestScore = long.MinValue;
         (bool Msb, bool Swap, bool Reset) bestVariant = default;
+        int bestStreamLength = 0;
 
         foreach (bool msb in new[] { false, true })
         foreach (bool swap in new[] { false, true })
         foreach (bool reset in new[] { false, true })
         {
             var codes = Read14Codes(slice, msb, swap, maxCodes);
-            var output = LzwDecode(codes, reset);
+            var output = LzwDecode(codes, reset, out int endIndex);
             long score = ScoreDecoded(output);
             if (score > bestScore)
             {
                 bestScore = score;
                 best = output;
                 bestVariant = (msb, swap, reset);
+                // Bytes up to and including the end code, plus the 00 byte the cartridge writes
+                // after it (the header's compressed size counts that byte too).
+                bestStreamLength = endIndex >= 0 ? ((endIndex + 1) * CodeBits + 7) / 8 + 1 : 0;
             }
         }
 
@@ -67,7 +74,7 @@ public static class FxDecompressor
         }
 
         decoded = best;
-        variant = new FxRecompressor.FxVariant(offset, end, bestVariant.Msb, bestVariant.Swap, bestVariant.Reset);
+        variant = new FxRecompressor.FxVariant(offset, end, bestVariant.Msb, bestVariant.Swap, bestVariant.Reset, bestStreamLength);
         return true;
     }
 
@@ -106,9 +113,11 @@ public static class FxDecompressor
         return codes.ToArray();
     }
 
-    private static byte[] LzwDecode(ushort[] codes, bool resetOnFull)
+    /// <param name="endIndex">Index of the end code in <paramref name="codes"/>, or -1 if none.</param>
+    private static byte[] LzwDecode(ushort[] codes, bool resetOnFull, out int endIndex)
     {
-        var dict = new Dictionary<int, byte[]>(MaxCode);
+        endIndex = -1;
+        var dict = new Dictionary<int, byte[]>(EndCode);
         void ResetDict()
         {
             dict.Clear();
@@ -121,8 +130,15 @@ public static class FxDecompressor
         using var ms = new MemoryStream(codes.Length * 2);
         byte[]? prev = null;
 
-        foreach (ushort c in codes)
+        for (int ci = 0; ci < codes.Length; ci++)
         {
+            ushort c = codes[ci];
+            if (c == EndCode)
+            {
+                endIndex = ci;
+                break;
+            }
+
             if (!dict.TryGetValue(c, out var entry))
             {
                 if (c == nextCode && prev is { Length: > 0 })
@@ -135,7 +151,7 @@ public static class FxDecompressor
 
             if (prev != null)
             {
-                if (nextCode < MaxCode)
+                if (nextCode <= LastDictCode)
                 {
                     dict[nextCode++] = Concat(prev, entry[0]);
                 }
