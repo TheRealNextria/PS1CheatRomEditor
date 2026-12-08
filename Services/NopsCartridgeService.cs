@@ -116,6 +116,10 @@ public static async Task<NopsOpResult> FlashRomAsync(string nopsExe, string comP
             return await RunAsync(nopsExe, args, onLine, ct).ConfigureAwait(false);
         }
 
+        /// <summary>Runs NOPS with the given arguments (used for small reads and calls).</summary>
+        internal static Task<NopsOpResult> RunNopsAsync(string exe, string args, Action<string>? onLine, CancellationToken ct)
+            => RunAsync(exe, args, onLine, ct);
+
         private static async Task<NopsOpResult> RunAsync(string exe, string args, Action<string>? onLine, CancellationToken ct)
         {
             var psi = new ProcessStartInfo

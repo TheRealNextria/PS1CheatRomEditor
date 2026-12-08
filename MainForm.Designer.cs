@@ -185,7 +185,7 @@ partial class MainForm
         btnDetectSize.Name = "btnDetectSize";
         btnDetectSize.Size = new Size(155, 23);
         btnDetectSize.TabIndex = 2;
-        btnDetectSize.Text = "Detect Size (Xplorer)";
+        btnDetectSize.Text = "Detect Cartridge";
         btnDetectSize.UseVisualStyleBackColor = true;
         btnDetectSize.Click += btnDetectSize_Click;
         // 

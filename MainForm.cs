@@ -92,7 +92,8 @@ dlg.ReportLine(line);
 
 
         InitializeComponent();
-		dgvCodes.CellValidating += dgvCodes_CellValidating;												   
+		dgvCodes.CellValidating += dgvCodes_CellValidating;
+        InitSortGamesCheckBox();
 
             // Populate ROM size dropdown (NOPS manual dump)
             InitRomSizeDropdown();
@@ -213,6 +214,9 @@ dlg.ReportLine(line);
 
             _doc = fmt.Parse(filePath, bytes);
             _fmt = fmt;
+            // Action Replay 1.9x / clone firmware (e.g. PS Hacker) sorts the list itself when
+            // showing it; the ROM keeps the order the games were added in.
+            SetSortGames(fmt is GameShark199);
             string parserName = fmt.GetType().Name;
 
             if (jsonMatch != null)
@@ -416,7 +420,12 @@ dlg.ReportLine(line);
             return;
         }
 
-        foreach (var g in _doc.Games)
+        // Sorting only changes the view; _doc.Games (and so the saved ROM) keeps its order.
+        var games = chkSortGames?.Checked == true
+            ? _doc.Games.OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase).ToList()
+            : _doc.Games;
+
+        foreach (var g in games)
         {
             var gn = new TreeNode(g.Title) { Tag = g };
             foreach (var c in g.Cheats)
@@ -427,6 +436,53 @@ dlg.ReportLine(line);
 
         tvGames.EndUpdate();
         tvGames.CollapseAll();
+    }
+
+    private CheckBox? chkSortGames;
+    private bool _suppressSortEvent;
+
+    private void InitSortGamesCheckBox()
+    {
+        chkSortGames = new CheckBox
+        {
+            Text = "Sort games A-Z (view only, ROM order is kept)",
+            Dock = DockStyle.Top,
+            AutoSize = false,
+            Height = 22,
+            Padding = new Padding(4, 0, 0, 0),
+        };
+        chkSortGames.CheckedChanged += (_, _) =>
+        {
+            if (_suppressSortEvent || _doc == null) return;
+            SyncGridToModel();
+            object? selected = tvGames.SelectedNode?.Tag;
+            PopulateTree();
+            if (selected != null && FindNodeByTag(tvGames.Nodes, selected) is TreeNode n)
+            {
+                tvGames.SelectedNode = n;
+                n.EnsureVisible();
+            }
+        };
+        // The tree fills Panel1; the checkbox docks above it.
+        splitMain.Panel1.Controls.Add(chkSortGames);
+    }
+
+    private void SetSortGames(bool sorted)
+    {
+        if (chkSortGames == null) return;
+        _suppressSortEvent = true;
+        chkSortGames.Checked = sorted;
+        _suppressSortEvent = false;
+    }
+
+    private static TreeNode? FindNodeByTag(TreeNodeCollection nodes, object tag)
+    {
+        foreach (TreeNode n in nodes)
+        {
+            if (ReferenceEquals(n.Tag, tag)) return n;
+            if (FindNodeByTag(n.Nodes, tag) is TreeNode c) return c;
+        }
+        return null;
     }
 
     private void tvGames_AfterSelect(object sender, TreeViewEventArgs e)
@@ -1282,6 +1338,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
             var doc = fmt.Parse(romPath, block);
 
             _doc = doc;
+            SetSortGames(false);
 
             // Preserve any trailing bytes after the last parsed cheat. Some FX ROMs contain
             // non-cheat tail bytes that must be preserved for byte-identical repacks.
@@ -1669,7 +1726,7 @@ private string? GetSelectedComPort()
         var com = GetSelectedComPort();
         if (com == null)
         {
-            MessageBox.Show(this, "Select a COM port first.", "Detect Size", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "Select a COM port first.", "Detect Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -1677,66 +1734,124 @@ private string? GetSelectedComPort()
         string nopsExe = Path.Combine(baseDir, "Tools", "NOPS.exe");
         string romsJson = Path.Combine(baseDir, "Tools", "roms.json");
 
-        var result = await RunWithNopsDialogAsync("Detecting…", (cb, ct) => NopsDetectService.DetectXplorerAsync(nopsExe, romsJson, com, this, cb, ct));
-
-        if (!result.Success)
+        // Unirom identifies the chip and cart type; the header gives the brand.
+        var det = await RunWithNopsDialogAsync("Detecting cartridge…", (cb, ct) => CartDetectService.DetectAsync(nopsExe, com, cb, ct));
+        if (!det.Success)
         {
-            MessageBox.Show(this, result.Error ?? "Detection failed.", "Detect Size", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, det.Error ?? "Detection failed.", "Detect Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
 
-        _nopsDetectedSizeBytes = result.RomSizeKB * 1024;
+        string summary = det.Summary;
+        var method = det.Method;
+        int sizeBytes = det.DumpSizeBytes;
+        string brandForName = string.IsNullOrWhiteSpace(det.Brand) ? "cartridge" : det.Brand;
 
-        // Sync manual size dropdown
-        try
+        if (method == CartDetectService.DumpMethod.Xplorer)
         {
-            for (int i = 0; i < cmbRomSize.Items.Count; i++)
+            // The dump size of an Xplorer depends on its firmware: find the version string.
+            var xp = await RunWithNopsDialogAsync("Detecting Xplorer version…", (cb, ct) => NopsDetectService.DetectXplorerAsync(nopsExe, romsJson, com, this, cb, ct));
+            if (!xp.Success)
             {
-                if (cmbRomSize.Items[i] is ComboBoxItem<int> it && it.Value == _nopsDetectedSizeBytes)
-                {
-                    cmbRomSize.SelectedIndex = i;
-                    break;
-                }
+                MessageBox.Show(this,
+                    summary + "\n\nThe Xplorer firmware version was not recognised, so the dump size is unknown.\n" +
+                    "Choose the size under Manual Dump.\n\n" + (xp.Error ?? ""),
+                    "Detect Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
             }
+            sizeBytes = xp.RomSizeKB * 1024;
+            brandForName = "xplorer";
+            summary += $"\nFirmware: {xp.RomName}";
         }
-        catch { }
+        else if (method == CartDetectService.DumpMethod.Unknown)
+        {
+            string hint = det.UniromBuild != null && !det.ChipDetected
+                ? "\n\nIf Unirom shows the chip under Status & Settings, open that menu once and try again."
+                : "";
+            MessageBox.Show(this,
+                summary + hint + "\n\nThe dump method could not be determined. Choose it under Manual Dump.",
+                "Detect Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
 
+        string methodText = method switch
+        {
+            CartDetectService.DumpMethod.DatelV2Split => "256 KB GS V2/Equalizer",
+            CartDetectService.DumpMethod.DatelV3Banked => "512 KB GS V3",
+            _ => $"{sizeBytes / 1024} KB",
+        };
+        _nopsDetectedSizeBytes = sizeBytes;
+        SelectRomSizeItem(methodText, sizeBytes);
 
-        var msg = $"Detected: {result.RomName}\nSize: {result.RomSizeKB} KB\n\nDump now with this size?";
-        var choice = MessageBox.Show(this, msg, "Detect Size", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-
+        var choice = MessageBox.Show(this,
+            summary + $"\n\nDump now as {methodText}?",
+            "Detect Cartridge", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
         if (choice != DialogResult.Yes)
             return;
 
+        string safeName = new string(brandForName.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray()).Trim('_');
         using var sfd = new SaveFileDialog
         {
             Title = "Save cartridge dump as",
             Filter = "ROM dumps (*.bin;*.rom)|*.bin;*.rom|All files (*.*)|*.*",
-            FileName = "xplorer_dump.bin",
+            FileName = $"{safeName}_{sizeBytes / 1024}KB.rom",
             OverwritePrompt = true
         };
-
         if (sfd.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(sfd.FileName))
             return;
 
-        if (!File.Exists(nopsExe))
+        bool success;
+        string? errMsg;
+        switch (method)
         {
-            MessageBox.Show(this, $"NOPS.exe not found:\n{nopsExe}", "Dump Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            case CartDetectService.DumpMethod.DatelV3Banked:
+            {
+                var r = await RunWithNopsDialogAsync("Dumping GS V3…", (cb, ct) => Par3Dumper.DumpPar3_512KBAsync(nopsExe, com, sfd.FileName, this, cb, ct));
+                success = r.Success; errMsg = r.Error;
+                break;
+            }
+            case CartDetectService.DumpMethod.DatelV2Split:
+            {
+                var r = await RunWithNopsDialogAsync("Dumping GS V2…", (cb, ct) => NopsCartridgeService.DumpGsV2_256KBAsync(nopsExe, com, sfd.FileName, this, cb, ct));
+                success = r.Success; errMsg = r.Error;
+                break;
+            }
+            default:
+            {
+                var r = await RunWithNopsDialogAsync("Dumping…", (cb, ct) => NopsCartridgeService.DumpAsync(nopsExe, com, sizeBytes, sfd.FileName, this, cb, ct));
+                success = r.Success; errMsg = r.Error;
+                break;
+            }
+        }
+
+        if (!success)
+        {
+            MessageBox.Show(this, errMsg ?? "Dump failed.", "Dump Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
 
-        var dumpResult = await RunWithNopsDialogAsync("Dumping…",
-            (cb, ct) => NopsCartridgeService.DumpAsync(nopsExe, com, _nopsDetectedSizeBytes.Value, sfd.FileName, this, cb, ct));
-
-        if (!dumpResult.Success)
-        {
-            MessageBox.Show(this, dumpResult.Error ?? "Dump failed.", "Dump Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-
-        var resp = MessageBox.Show(this, "Dump completed.\r\n\r\nLoad this ROM now?", "Dump Cartridge", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+        var resp = MessageBox.Show(this, "Dump completed.\n\nLoad this ROM now?", "Dump Cartridge", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
         if (resp == DialogResult.Yes)
             OpenRomFromPath(sfd.FileName);
+    }
+
+    /// <summary>Selects the Manual Dump entry matching the detected method (by text, else by size).</summary>
+    private void SelectRomSizeItem(string text, int sizeBytes)
+    {
+        try
+        {
+            int byText = -1, bySize = -1;
+            for (int i = 0; i < cmbRomSize.Items.Count; i++)
+            {
+                if (cmbRomSize.Items[i] is not ComboBoxItem<int> it) continue;
+                string t = it.ToString() ?? "";
+                if (byText < 0 && t.Equals(text, StringComparison.OrdinalIgnoreCase)) byText = i;
+                if (bySize < 0 && it.Value == sizeBytes && !t.Contains("GS V")) bySize = i;
+            }
+            int pick = byText >= 0 ? byText : bySize;
+            if (pick >= 0) cmbRomSize.SelectedIndex = pick;
+        }
+        catch { }
     }
 
 private async void btnDumpMemoryCard1_Click(object sender, EventArgs e)
