@@ -14,7 +14,7 @@ A Windows Forms tool for editing PlayStation cheat cartridge ROMs: GameShark, Ac
 | Game Buster (Germany) | v1.99e – v3.2 |
 | Action Replay (England / France) | v1.92 – Pro v3.2 |
 | Pro Action Replay (Japan) | v1.99, PAR2 v2.1 – v2.6, PAR3 v3.2 |
-| Third-party Action Replay | EMS CD 1.0 – 1.55, CCL, Blue Cheetah, Innovation, PSX-Vision, AR 3.3, ver (995), 2M Datel hack |
+| Third-party Action Replay | EMS CD 1.0 – 1.55, CCL, Blue Cheetah, Innovation, PSX-Vision, AR 3.3, ver (995), 2M Datel hack, PS Hacker |
 | Xplorer / Xploder / X-Terminator | Uncompressed and FX compressed |
 | Equalizer | |
 
@@ -26,10 +26,11 @@ All ROMs in the test set load, and saving without changes produces a byte-identi
 
 - 🧠 Full cheat database editor (games + cheats + codes)
 - 🔍 Search and filter cheats instantly
+- 🔠 Sort the game list A-Z (view only, the ROM order is kept). On by default for Action Replay 1.9x and clones, whose firmware sorts the list on screen
 - ➕ Add / remove games and cheats
 - 📋 Paste multiple codes at once (auto parsing)
 - 💾 Save patched ROMs. Unchanged entries are written back byte for byte.
-- 📦 Compressed Xplorer (FX) ROMs: decompress + recompress is built in, so no extra tool is needed
+- 📦 Compressed Xplorer (FX) ROMs: decompress + recompress is built in, so no extra tool is needed. The end code and the size header are written the way the cartridge expects them
 - 🔤 Cheat names decoded as the cartridge shows them:
   - word tokens ("Infinite ", "Unlimited ", …);
   - German / Spanish characters;
@@ -47,9 +48,22 @@ All ROMs in the test set load, and saving without changes produces a byte-identi
 Built-in support for dumping and flashing via **NOPS (Unirom / PSXSerial)**
 
 ### Cartridge
-- Dump ROM from cartridge
+- **Detect Cartridge**: identifies the inserted cartridge and picks the right dump
+  - With Unirom 8.0.K running, the editor lets Unirom identify the flash chip and cart type (the same check as Unirom's *Status & Settings* screen) and reads the result over serial
+  - The cartridge header gives the brand (GameShark, Action Replay, Game Buster, Equalizer, Xplorer, clones)
+  - Dump method per cart type:
+
+    | Detected as | Dump |
+    |---|---|
+    | Datel V2 (GameShark / Action Replay V2, Equalizer, Game Buster, clones such as Gold Finger) | 256 KB, second half read from `0x1F040000` |
+    | Datel V3 (GameShark / Action Replay Pro) | 512 KB, two banks |
+    | Xplorer / Xploder | Size from the firmware version (`roms.json`) |
+    | Other carts | Linear dump of the chip size |
+
+  - Tested on a GameShark V3, Equalizer, Xplorer FX, Gold Finger and PS Hacker. Other Unirom versions fall back to header detection
+- Manual dump with a chosen size or method
+- Every dumped part is checked; when NOPS could not read, its last output is shown
 - Flash ROM to cartridge
-- Detect cartridge size automatically (for some Xplorers)
 
 ### Memory Cards
 - Dump Memory Card Slot 1 / 2
@@ -64,6 +78,7 @@ Built-in support for dumping and flashing via **NOPS (Unirom / PSXSerial)**
 - `tools` folder next to the exe with:
   - `nops.exe` (only for dumping / flashing)
   - `roms.json` / `GSroms.json` / `Equalizer.json`
+- For dumping / flashing: a PS1 running Unirom (8.0.K for chip detection) and a serial cable
 
 ---
 
@@ -75,7 +90,7 @@ Built-in support for dumping and flashing via **NOPS (Unirom / PSXSerial)**
 4. Save patched ROM  
 
 Optional:
-- Dump or flash cartridges via NOPS
+- Dump or flash cartridges via NOPS: start Unirom on the PS1, select the COM port and click **Detect Cartridge**
 - Dump/upload memory cards
 
 ---
@@ -86,6 +101,7 @@ Optional:
 - Always keep a backup of original ROMs
 - A ROM whose cheat area is full cannot take new games or cheats; the editor refuses the save instead of cutting the list
 - Bytes the editor does not understand (shown as `[TK:XX]`) are kept unchanged
+- Checksum errors while dumping are often caused by a long or poor USB / serial cable
 
 ---
 
