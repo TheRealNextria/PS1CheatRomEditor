@@ -94,6 +94,8 @@ dlg.ReportLine(line);
         InitializeComponent();
 		dgvCodes.CellValidating += dgvCodes_CellValidating;
         InitSortGamesCheckBox();
+        XplorerCheatEditorWinForms.UI.Theme.Apply(this);
+        UpdateThemeButton();
 
             // Populate ROM size dropdown (NOPS manual dump)
             InitRomSizeDropdown();
@@ -103,7 +105,8 @@ dlg.ReportLine(line);
                 cmbRomSize.SelectedIndex = Math.Min(2, cmbRomSize.Items.Count - 1);
             }
 
-		MinimumSize = Size;
+		MinimumSize = new Size(1040, 700);
+        Shown += async (_, _) => await OfferCdxReadAsync();
         RefreshComPorts();
         UpdateUiEnabled(false);
         lblFormat.Text = "Format: (none)";
@@ -125,6 +128,7 @@ dlg.ReportLine(line);
         txtCheatName.Enabled = hasDoc;
         chkNoCode.Enabled = hasDoc;
         dgvCodes.Enabled = hasDoc;
+        btnCdxWrite.Enabled = hasDoc && _fmt is GameSharkCdx && !_isFxDecoded;
     }
 
     private void btnOpen_Click(object sender, EventArgs e)
@@ -164,7 +168,8 @@ dlg.ReportLine(line);
             _fmt = null;
 
             // Try to match this ROM against roms.json / GSroms.json (if present).
-            var jsonMatch = RomJsonMatcher.TryMatch(bytes, filePath);
+            // A GameShark CDX memory card image is recognised by its own header, not by roms.json.
+            var jsonMatch = GameSharkCdx.IsCdx(bytes) ? null : RomJsonMatcher.TryMatch(bytes, filePath);
             IRomFormat? fmt = null;
             string reason = string.Empty;
             if (jsonMatch != null)
@@ -343,6 +348,14 @@ dlg.ReportLine(line);
             int capacityEnd = Math.Min(_doc.RomBytes.Length, originalEnd + originalPad);
             int capacity = Math.Max(0, capacityEnd - _doc.CheatBlockOffset);
 
+            if (fmt is GameSharkCdx)
+            {
+                // The list is padded with 00, not FF, and has its own 4 KB block.
+                used = Math.Min(GameSharkCdx.GetUsedBytes(_doc), GameSharkCdx.Capacity);
+                free = GameSharkCdx.Capacity - used;
+                return true;
+            }
+
             if (fmt is Equalizer)
             {
                 used = Equalizer.GetSerializedDatabaseLength(_doc);
@@ -438,18 +451,18 @@ dlg.ReportLine(line);
         tvGames.CollapseAll();
     }
 
-    private CheckBox? chkSortGames;
+    private XplorerCheatEditorWinForms.UI.ThemedCheckBox? chkSortGames;
     private bool _suppressSortEvent;
 
     private void InitSortGamesCheckBox()
     {
-        chkSortGames = new CheckBox
+        chkSortGames = new XplorerCheatEditorWinForms.UI.ThemedCheckBox
         {
             Text = "Sort games A-Z (view only, ROM order is kept)",
             Dock = DockStyle.Top,
             AutoSize = false,
-            Height = 22,
-            Padding = new Padding(4, 0, 0, 0),
+            Height = 30,
+            Padding = new Padding(2, 2, 0, 0),
         };
         chkSortGames.CheckedChanged += (_, _) =>
         {
@@ -463,8 +476,11 @@ dlg.ReportLine(line);
                 n.EnsureVisible();
             }
         };
-        // The tree fills Panel1; the checkbox docks above it.
+        // The tree fills Panel1; the checkbox docks between the search box and the tree
+        // (docking runs from the highest child index down, the tree stays at index 0).
         splitMain.Panel1.Controls.Add(chkSortGames);
+        splitMain.Panel1.Controls.SetChildIndex(chkSortGames, 1);
+        splitMain.Panel1.Controls.SetChildIndex(tvGames, 0);
     }
 
     private void SetSortGames(bool sorted)
@@ -891,6 +907,7 @@ private string? ShowPasteCodesDialog()
 
     dlg.Shown += (_, __) => tb.Focus();
 
+    XplorerCheatEditorWinForms.UI.Theme.Apply(dlg);
     return dlg.ShowDialog(this) == DialogResult.OK ? tb.Text : null;
 }
 
@@ -1435,6 +1452,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
         tb.SelectAll();
         tb.Focus();
 
+        XplorerCheatEditorWinForms.UI.Theme.Apply(dlg);
         return dlg.ShowDialog(owner) == DialogResult.OK ? tb.Text : null;
     }
 
@@ -1474,7 +1492,24 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
 
     private void MainForm_Load(object sender, EventArgs e)
     {
+        // The split container only has its final width once the form is laid out.
+        splitMain.Panel1MinSize = 240;
+        splitMain.SplitterDistance = 340;
+    }
 
+    private void btnTheme_Click(object? sender, EventArgs e)
+    {
+        XplorerCheatEditorWinForms.UI.Theme.Toggle();
+        SuspendLayout();
+        XplorerCheatEditorWinForms.UI.Theme.Apply(this);
+        UpdateThemeButton();
+        ResumeLayout(true);
+        Invalidate(true);
+    }
+
+    private void UpdateThemeButton()
+    {
+        btnTheme.Text = XplorerCheatEditorWinForms.UI.Theme.IsDark ? "☀  Light mode" : "☾  Dark mode";
     }
 
     private void lblSearch_Click(object sender, EventArgs e)
@@ -1513,7 +1548,7 @@ private void ApplyPastedCodeLines(List<CodeLine> lines)
             cmbRomSize.Items.Add(new ComboBoxItem<int>("384 KB", 384 * 1024));
             cmbRomSize.Items.Add(new ComboBoxItem<int>("512 KB", 512 * 1024));
             cmbRomSize.Items.Add(new ComboBoxItem<int>("256 KB GS V2/Equalizer", 256 * 1024));
-            cmbRomSize.Items.Add(new ComboBoxItem<int>("512 KB GS V3", 512 * 1024));
+            cmbRomSize.Items.Add(new ComboBoxItem<int>("384 KB GS V3", 384 * 1024));
             cmbRomSize.SelectedIndex = 2; // default 384 KB
         }
         catch { }
@@ -1523,7 +1558,10 @@ private void RefreshComPorts()
     {
         try
         {
+            // A GameShark CDX card (Pico USB serial) is handled by its own buttons; NOPS must not use it.
+            var cdxPorts = GsCdxCardService.GetCandidatePorts();
             var ports = GetComPortNames()
+                .Where(p => !cdxPorts.Contains(p, StringComparer.OrdinalIgnoreCase))
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
@@ -1572,11 +1610,11 @@ private void RefreshComPorts()
 
         string selText = (cmbRomSize?.SelectedItem as object)?.ToString() ?? (cmbRomSize?.Text ?? "");
 bool isGsV2 = selText.StartsWith("256 KB GS V2", StringComparison.OrdinalIgnoreCase);
-bool isGsV3 = selText.StartsWith("512 KB GS V3", StringComparison.OrdinalIgnoreCase);
+bool isGsV3 = selText.StartsWith("384 KB GS V3", StringComparison.OrdinalIgnoreCase);
 
-int sizeBytes = isGsV2 ? (256 * 1024) : isGsV3 ? (512 * 1024) : GetSelectedDumpSizeBytes();
+int sizeBytes = isGsV2 ? (256 * 1024) : isGsV3 ? (384 * 1024) : GetSelectedDumpSizeBytes();
 
-string defaultName = isGsV2 ? "PAR2_256KB.rom" : isGsV3 ? "PAR3_512KB.rom" : $"cartridge_{sizeBytes / 1024}KB.bin";
+string defaultName = isGsV2 ? "PAR2_256KB.rom" : isGsV3 ? "PAR3_384KB.rom" : $"cartridge_{sizeBytes / 1024}KB.bin";
 
 using var sfd = new SaveFileDialog
 {
@@ -1598,7 +1636,7 @@ string? errMsg = null;
 
 if (isGsV3)
 {
-    var r = await RunWithNopsDialogAsync("Dumping GS V3…", (cb, ct) => Par3Dumper.DumpPar3_512KBAsync(nopsExe, com, sfd.FileName, this, cb, ct));
+    var r = await RunWithNopsDialogAsync("Dumping GS V3…", (cb, ct) => Par3Dumper.DumpPar3_384KBAsync(nopsExe, com, sfd.FileName, this, cb, ct));
     success = r.Success;
     errMsg = r.Error;
 }
@@ -1718,8 +1756,159 @@ private string? GetSelectedComPort()
         return string.IsNullOrWhiteSpace(s) ? null : s;
     }
 
-    private void btnComRefresh_Click(object sender, EventArgs e)
-        => RefreshComPorts();
+    private async void btnComRefresh_Click(object sender, EventArgs e)
+    {
+        RefreshComPorts();
+        await OfferCdxReadAsync();
+    }
+
+    // ---------- GameShark CDX memory card (RP2040-Zero over USB serial) ----------
+
+    private bool _cdxBusy;
+
+    private static string CdxFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PS1CheatRomEditor", "cdx");
+
+    /// <summary>When a CDX card is connected, asks whether to read its code list.</summary>
+    private async Task OfferCdxReadAsync()
+    {
+        if (_cdxBusy) return;
+        List<GsCdxCardService.Card> cards;
+        try { cards = await GsCdxCardService.FindCardsAsync(); }
+        catch { return; }
+        if (cards.Count == 0 || _cdxBusy) return;
+
+        var card = cards[0];
+        var answer = MessageBox.Show(this,
+            $"GameShark CDX card found on {card.Port}.\n\nRead its code list now?\n(Take the card out of the PlayStation first.)",
+            "GameShark CDX Card", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (answer == DialogResult.Yes)
+            await ReadCdxCardAsync(card);
+    }
+
+    private async Task<GsCdxCardService.Card?> FindCdxCardOrWarnAsync(string title)
+    {
+        var cards = await GsCdxCardService.FindCardsAsync();
+        if (cards.Count > 0)
+            return cards[0];
+
+        string hint = GsCdxCardService.GetCandidatePorts().Length > 0
+            ? "A Pico serial device is connected, but it does not answer as a GameShark CDX card. Update the card firmware or reconnect it."
+            : "No GameShark CDX card found. Connect the card over USB (out of the PlayStation).";
+        MessageBox.Show(this, hint, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        return null;
+    }
+
+    private async void btnCdxRead_Click(object sender, EventArgs e)
+    {
+        if (_cdxBusy) return;
+        var card = await FindCdxCardOrWarnAsync("Read CDX Card");
+        if (card != null)
+            await ReadCdxCardAsync(card);
+    }
+
+    private async Task ReadCdxCardAsync(GsCdxCardService.Card card)
+    {
+        _cdxBusy = true;
+        try
+        {
+            byte[] data;
+            try
+            {
+                data = await RunWithNopsDialogAsync($"Reading CDX card ({card.Port})…",
+                    (log, ct) => GsCdxCardService.ReadAsync(card, log, null, ct));
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Read CDX Card", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            string defaultName = $"codes_{DateTime.Now:yyyyMMdd_HHmmss}.bin";
+            using var sfd = new SaveFileDialog
+            {
+                Title = "Save the code list read from the CDX card",
+                Filter = "CDX card image (*.bin)|*.bin|All files (*.*)|*.*",
+                FileName = defaultName,
+                OverwritePrompt = true,
+            };
+
+            string path;
+            if (sfd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(sfd.FileName))
+            {
+                path = sfd.FileName;
+            }
+            else
+            {
+                // Keep the read anyway, so it can be opened.
+                Directory.CreateDirectory(CdxFolder);
+                path = Path.Combine(CdxFolder, defaultName);
+            }
+
+            File.WriteAllBytes(path, data);
+            OpenRomFromPath(path);
+            statusLabel.Text = $"Read the CDX card on {card.Port} and saved it as {path}. " + statusLabel.Text;
+        }
+        finally
+        {
+            _cdxBusy = false;
+        }
+    }
+
+    private async void btnCdxWrite_Click(object sender, EventArgs e)
+    {
+        if (_doc == null || _fmt is not GameSharkCdx || _cdxBusy) return;
+        SyncGridToModel();
+
+        byte[] image;
+        try
+        {
+            image = _fmt.Build(_doc);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Write to CDX Card", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        var card = await FindCdxCardOrWarnAsync("Write to CDX Card");
+        if (card == null) return;
+
+        if (GsCdxCardService.Validate(image, card.StoreSize) is string invalid)
+        {
+            MessageBox.Show(this, invalid + "\n\nNothing was written.", "Write to CDX Card", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var confirm = MessageBox.Show(this,
+            $"Write this code list ({_doc.Games.Count} game(s)) to the GameShark CDX card on {card.Port}?\n\n" +
+            "Take the card out of the PlayStation first.\n" +
+            "The card is read and saved as a backup before anything is written, and checked afterwards.",
+            "Write to CDX Card", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes) return;
+
+        _cdxBusy = true;
+        try
+        {
+            var result = await RunWithNopsDialogAsync($"Writing CDX card ({card.Port})…",
+                (log, ct) => GsCdxCardService.WriteAsync(card, image, Path.Combine(CdxFolder, "backups"), log, null, ct));
+
+            string what = result.BlocksWritten == 0
+                ? "The card already holds this code list; nothing needed to be written."
+                : $"{result.BlocksWritten} block(s) written and verified.";
+            MessageBox.Show(this, what + $"\n\nBackup of the card before writing:\n{result.BackupPath}",
+                "Write to CDX Card", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            statusLabel.Text = what;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Write to CDX Card", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _cdxBusy = false;
+        }
+    }
 
     private async void btnDetectSize_Click(object sender, EventArgs e)
     {
@@ -1777,7 +1966,7 @@ private string? GetSelectedComPort()
         string methodText = method switch
         {
             CartDetectService.DumpMethod.DatelV2Split => "256 KB GS V2/Equalizer",
-            CartDetectService.DumpMethod.DatelV3Banked => "512 KB GS V3",
+            CartDetectService.DumpMethod.DatelV3Banked => "384 KB GS V3",
             _ => $"{sizeBytes / 1024} KB",
         };
         _nopsDetectedSizeBytes = sizeBytes;
@@ -1806,7 +1995,7 @@ private string? GetSelectedComPort()
         {
             case CartDetectService.DumpMethod.DatelV3Banked:
             {
-                var r = await RunWithNopsDialogAsync("Dumping GS V3…", (cb, ct) => Par3Dumper.DumpPar3_512KBAsync(nopsExe, com, sfd.FileName, this, cb, ct));
+                var r = await RunWithNopsDialogAsync("Dumping GS V3…", (cb, ct) => Par3Dumper.DumpPar3_384KBAsync(nopsExe, com, sfd.FileName, this, cb, ct));
                 success = r.Success; errMsg = r.Error;
                 break;
             }

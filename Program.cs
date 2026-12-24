@@ -9,6 +9,7 @@ internal static class Program
     static void Main()
     {
         ApplicationConfiguration.Initialize();
+        UI.Theme.Load();
         Application.Run(new MainForm());
     }
 }

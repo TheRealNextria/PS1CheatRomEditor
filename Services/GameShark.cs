@@ -58,22 +58,80 @@ public sealed class Gameshark : IRomFormat
             CheatBlockOffset = start,
         };
 
-        int p = start;
-        int lastGood = start;
-        int safety = 0;
-
         // The two bytes before the database hold the number of games (big-endian).
         // Stop there: re-flashed carts can contain stale records after the real list.
         int headerCount = start >= 2 ? (rom[start - 2] << 8) | rom[start - 1] : 0;
         bool useHeaderCount = headerCount > 0 && headerCount < 0x2000;
 
-        while (p < rom.Length && safety++ < 200000)
+        doc.Games.AddRange(ReadGames(rom, start, rom.Length, useHeaderCount ? headerCount : int.MaxValue, null, out int lastGood));
+
+        if (doc.Games.Count == 0)
+            throw new InvalidOperationException(
+                $"No GameShark games could be read at 0x{start:X}. This ROM version is not supported yet (saving it would damage the cheat list).");
+
+        doc.CheatBlockEndOffset = FindCheatBlockEnd(rom, start);
+        if (doc.CheatBlockEndOffset > lastGood)
+            AddOrUpdateTrailingTailRaw(doc, rom.Skip(lastGood).Take(doc.CheatBlockEndOffset - lastGood).ToArray());
+        else
+            AddOrUpdateTrailingTailRaw(doc, Array.Empty<byte>());
+        return doc;
+    }
+
+    public byte[] Build(RomDocument doc)
+    {
+        byte[] rom = (byte[])doc.RomBytes.Clone();
+
+        int start = doc.CheatBlockOffset;
+        int paddingLength = GetImmediatePaddingLength(rom, doc.CheatBlockEndOffset);
+        int capacityEnd = doc.CheatBlockEndOffset + paddingLength;
+        int capacity = capacityEnd - start;
+        if (capacity < 0)
+            throw new InvalidOperationException("Invalid GameShark cheat block capacity.");
+
+        var buf = BuildGameList(doc, out int totalGames);
+
+        if (TryGetTrailingTailRaw(doc, out var trailingTail) && trailingTail.Length > 0)
+            buf.AddRange(trailingTail);
+
+        if (buf.Count > capacity)
+            throw new InvalidOperationException($"GameShark cheat database grew too large ({buf.Count} bytes) for available space ({capacity} bytes).");
+
+        if (start < 2)
+            throw new InvalidOperationException("Cheat block offset is too small to contain GameShark bank/count bytes.");
+
+		ushort gameCount = (ushort)totalGames;
+
+		rom[start - 2] = (byte)(gameCount >> 8);   // high byte
+		rom[start - 1] = (byte)(gameCount & 0xFF); // low byte
+
+        for (int i = start; i < capacityEnd; i++)
+            rom[i] = 0xFF;
+
+        for (int i = 0; i < buf.Count; i++)
+            rom[start + i] = buf[i];
+
+        return rom;
+    }
+
+
+    // Reads game records from start up to limit. Stops after maxGames games, when stopAt(p)
+    // returns true at the start of a record, or at the first record that does not parse.
+    internal static List<GameEntry> ReadGames(byte[] rom, int start, int limit, int maxGames, Func<int, bool>? stopAt, out int lastGood)
+    {
+        var games = new List<GameEntry>();
+        int p = start;
+        lastGood = start;
+        int safety = 0;
+
+        while (p < limit && safety++ < 200000)
         {
-            if (useHeaderCount && doc.Games.Count >= headerCount)
+            if (games.Count >= maxGames)
+                break;
+            if (stopAt != null && stopAt(p))
                 break;
 
-            while (p < rom.Length && (rom[p] == 0x00 || rom[p] == 0xFF)) p++;
-            if (p >= rom.Length) break;
+            while (p < limit && (rom[p] == 0x00 || rom[p] == 0xFF)) p++;
+            if (p >= limit) break;
 
             int gameStart = p;
             if (!TryReadTitleZ(rom, ref p, 96, out string titleRaw))
@@ -110,37 +168,20 @@ public sealed class Gameshark : IRomFormat
             if (!ok)
                 break;
 
-            doc.Games.Add(game);
+            games.Add(game);
             lastGood = p;
 
             if (p <= gameStart)
                 break;
         }
 
-        if (doc.Games.Count == 0)
-            throw new InvalidOperationException(
-                $"No GameShark games could be read at 0x{start:X}. This ROM version is not supported yet (saving it would damage the cheat list).");
-
-        doc.CheatBlockEndOffset = FindCheatBlockEnd(rom, start);
-        if (doc.CheatBlockEndOffset > lastGood)
-            AddOrUpdateTrailingTailRaw(doc, rom.Skip(lastGood).Take(doc.CheatBlockEndOffset - lastGood).ToArray());
-        else
-            AddOrUpdateTrailingTailRaw(doc, Array.Empty<byte>());
-        return doc;
+        return games;
     }
 
-    public byte[] Build(RomDocument doc)
+    // Serialises the games: originals keep their order, new games are inserted alphabetically.
+    internal static List<byte> BuildGameList(RomDocument doc, out int gameCount)
     {
-        byte[] rom = (byte[])doc.RomBytes.Clone();
-
-        int start = doc.CheatBlockOffset;
-        int paddingLength = GetImmediatePaddingLength(rom, doc.CheatBlockEndOffset);
-        int capacityEnd = doc.CheatBlockEndOffset + paddingLength;
-        int capacity = capacityEnd - start;
-        if (capacity < 0)
-            throw new InvalidOperationException("Invalid GameShark cheat block capacity.");
-
-        var buf = new List<byte>(capacity);
+        var buf = new List<byte>();
 
         void WriteNameZ(string text)
         {
@@ -251,30 +292,9 @@ public sealed class Gameshark : IRomFormat
             }
         }
 
-        if (TryGetTrailingTailRaw(doc, out var trailingTail) && trailingTail.Length > 0)
-            buf.AddRange(trailingTail);
-
-        if (buf.Count > capacity)
-            throw new InvalidOperationException($"GameShark cheat database grew too large ({buf.Count} bytes) for available space ({capacity} bytes).");
-
-        if (start < 2)
-            throw new InvalidOperationException("Cheat block offset is too small to contain GameShark bank/count bytes.");
-
-		int totalGames = orderedGames.Count;
-		ushort gameCount = (ushort)totalGames;
-
-		rom[start - 2] = (byte)(gameCount >> 8);   // high byte
-		rom[start - 1] = (byte)(gameCount & 0xFF); // low byte
-
-        for (int i = start; i < capacityEnd; i++)
-            rom[i] = 0xFF;
-
-        for (int i = 0; i < buf.Count; i++)
-            rom[start + i] = buf[i];
-
-        return rom;
+        gameCount = orderedGames.Count;
+        return buf;
     }
-
 
     private static void AddOrUpdateCheatRaw(CheatEntry key, byte[] value)
     {

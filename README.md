@@ -10,13 +10,14 @@ A Windows Forms tool for editing PlayStation cheat cartridge ROMs: GameShark, Ac
 
 | Cartridge | Versions |
 |---|---|
-| GameShark (USA) | v1.99e – Pro v3.2 (incl. 512 KB) |
+| GameShark (USA) | v1.99e – Pro v3.2 (384 KB; older 512 KB dumps also open) |
 | Game Buster (Germany) | v1.99e – v3.2 |
 | Action Replay (England / France) | v1.92 – Pro v3.2 |
 | Pro Action Replay (Japan) | v1.99, PAR2 v2.1 – v2.6, PAR3 v3.2 |
 | Third-party Action Replay | EMS CD 1.0 – 1.55, CCL, Blue Cheetah, Innovation, PSX-Vision, AR 3.3, ver (995), 2M Datel hack, PS Hacker |
 | Xplorer / Xploder / X-Terminator | Uncompressed and FX compressed |
 | Equalizer | |
+| GameShark CDX memory card | 128 KB flash image (code list in block 1, checksum and length are recalculated on save) |
 
 All ROMs in the test set load, and saving without changes produces a byte-identical ROM.
 
@@ -56,12 +57,13 @@ Built-in support for dumping and flashing via **NOPS (Unirom / PSXSerial)**
     | Detected as | Dump |
     |---|---|
     | Datel V2 (GameShark / Action Replay V2, Equalizer, Game Buster, clones such as Gold Finger) | 256 KB, second half read from `0x1F040000` |
-    | Datel V3 (GameShark / Action Replay Pro) | 512 KB, two banks |
+    | Datel V3 (GameShark / Action Replay Pro) | 384 KB: bank `0x03` (256 KB) + first 128 KB of bank `0x01`. The last 128 KB of the 512 KB chip is not dumped; Unirom leaves it untouched when flashing |
     | Xplorer / Xploder | Size from the firmware version (`roms.json`) |
     | Other carts | Linear dump of the chip size |
 
   - Tested on a GameShark V3, Equalizer, Xplorer FX, Gold Finger and PS Hacker. Other Unirom versions fall back to header detection
 - Manual dump with a chosen size or method
+- **GameShark CDX memory card** (RP2040-Zero firmware, over USB): the editor finds the card, offers to read its code list and opens it; *Write to CDX Card* saves a backup of the card first, writes only the changed 4 KB blocks and reads the card back to verify. The card's COM port is left out of the NOPS port list. Take the card out of the PlayStation before reading or writing
 - Every dumped part is checked; when NOPS could not read, its last output is shown
 - Flash ROM to cartridge
 

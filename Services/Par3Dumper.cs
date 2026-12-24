@@ -9,10 +9,12 @@ namespace XplorerCheatEditorWinForms.Services
 {
     public static class Par3Dumper
     {
-        // GameShark Pro v3 / PAR3 512KB dump:
+        // GameShark Pro v3 / PAR3 384KB dump:
         // bank select via /poke8 0x1F060030:
-        // 0x03 => Part1 (first 256KB), 0x01 => Part2 (second 256KB)
-        public static async Task<NopsResult> DumpPar3_512KBAsync(string nopsExe, string comPort, string outFile, IWin32Window owner, Action<string>? onLine = null, CancellationToken ct = default)
+        // 0x03 => Part1 (256KB, firmware + cheat list), 0x01 => Part2 (first 128KB of the second bank).
+        // The flash chip is 512KB, but Unirom only rewrites as many bytes as the file holds and does not
+        // erase the whole chip, so the last 128KB of bank 0x01 is left as it is on the cartridge.
+        public static async Task<NopsResult> DumpPar3_384KBAsync(string nopsExe, string comPort, string outFile, IWin32Window owner, Action<string>? onLine = null, CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(nopsExe) || !File.Exists(nopsExe))
                 return NopsResult.Fail($"NOPS.exe not found: {nopsExe}");
@@ -25,7 +27,8 @@ namespace XplorerCheatEditorWinForms.Services
             // "There was no data for a long time!"), so keep its output for the error message.
             var log = new NopsLog();
             onLine = log.Wrap(onLine);
-            const int PartSize = 0x40000;
+            const int Part1Size = 0x40000;
+            const int Part2Size = 0x20000;
 
             try
             {
@@ -35,16 +38,16 @@ namespace XplorerCheatEditorWinForms.Services
 
                 var d1 = await RunAsync(nopsExe, $"/dump 0x1F000000 0x40000 \"{part1}\" {comPort}", onLine, ct);
                 if (!d1.Success) return d1;
-                if (NopsLog.CheckDump(part1, PartSize, "part 1 of 2", log) is string err1)
+                if (NopsLog.CheckDump(part1, Part1Size, "part 1 of 2", log) is string err1)
                     return NopsResult.Fail(err1);
 
                 // Part2
                 var r2 = await RunAsync(nopsExe, $"/poke8 0x1F060030 0x01 {comPort}", onLine, ct);
                 if (!r2.Success) return r2;
 
-                var d2 = await RunAsync(nopsExe, $"/dump 0x1F000000 0x40000 \"{part2}\" {comPort}", onLine, ct);
+                var d2 = await RunAsync(nopsExe, $"/dump 0x1F000000 0x20000 \"{part2}\" {comPort}", onLine, ct);
                 if (!d2.Success) return d2;
-                if (NopsLog.CheckDump(part2, PartSize, "part 2 of 2", log) is string err2)
+                if (NopsLog.CheckDump(part2, Part2Size, "part 2 of 2", log) is string err2)
                     return NopsResult.Fail(err2);
 
                 // Merge -> outFile

@@ -161,7 +161,7 @@ public static class CartDetectService
                     why = "Datel V2 layout (second 128 KB at 0x1F040000)";
                     break;
                 case 2:
-                    method = DumpMethod.DatelV3Banked; size = 512 * 1024;
+                    method = DumpMethod.DatelV3Banked; size = 384 * 1024;
                     why = "Datel V3 (two 256 KB banks)";
                     break;
                 case 3:

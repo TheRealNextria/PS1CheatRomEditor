@@ -103,6 +103,7 @@ _txt.Height = ClientSize.Height - _txt.Top - 12 - _btnCancel.Height - 8;
             Controls.Add(_bar);
             Controls.Add(_txt);
             Controls.Add(_btnCancel);
+            XplorerCheatEditorWinForms.UI.Theme.Apply(this);
         }
 
         public void ReportLine(string line)

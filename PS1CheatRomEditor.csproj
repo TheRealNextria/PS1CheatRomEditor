@@ -9,6 +9,7 @@
 	  <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
   </PropertyGroup>
 <ItemGroup>
+  <PackageReference Include="System.IO.Ports" Version="8.0.0" />
   <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
 </ItemGroup>
 </Project>
